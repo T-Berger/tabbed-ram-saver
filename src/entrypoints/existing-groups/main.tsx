@@ -13,6 +13,7 @@ function ReviewGroups() {
   const [review, setReview] = useState<Review>()
   const [custom, setCustom] = useState(false)
   const [error, setError] = useState(false)
+  const [stale, setStale] = useState<'settings' | 'timers'>()
   const [remaining, setRemaining] = useState<number>()
   const [result, setResult] = useState<Result | 'canceled'>()
   const controller = useRef<AbortController | null>(null)
@@ -22,7 +23,11 @@ function ReviewGroups() {
     controller.current = current
     const cancel = () => current.abort()
     window.addEventListener('pagehide', cancel)
-    reviewGroups(current.signal).then(
+    reviewGroups(current.signal, (reason) => {
+      if (current.signal.aborted) return
+      cancel()
+      setStale(reason)
+    }).then(
       (value) => {
         if (!current.signal.aborted) setReview(value)
       },
@@ -41,6 +46,18 @@ function ReviewGroups() {
   const targets = review?.[scope] ?? []
   const blocked = targets.filter((t) => t.autoDiscardable === false).length
   const groupCount = new Set(targets.map((t) => t.groupId)).size
+  const regularTimers = review?.alreadyTimed ? (
+    <p>
+      {review.alreadyTimed === 1
+        ? '1 tab already has a separate timer and may sleep sooner.'
+        : review.alreadyTimed + ' tabs already have separate timers and may sleep sooner.'}
+    </p>
+  ) : null
+  const refresh = (
+    <Button variant="secondary" onClick={() => window.location.reload()}>
+      Refresh
+    </Button>
+  )
   function start() {
     const current = controller.current
     if (
@@ -90,7 +107,18 @@ function ReviewGroups() {
         <div className="total">Sleep timers across Chrome windows</div>
       </header>
       <section>
-        {error ? (
+        {stale ? (
+          <>
+            <h2>{remaining === undefined ? 'Review changed' : 'Timer canceled'}</h2>
+            <p role="status">
+              {stale === 'settings'
+                ? 'Tabbed settings changed.'
+                : 'A tab now has a separate timer.'}{' '}
+              Refresh to check the current tabs.
+            </p>
+            <div className="actions">{refresh}</div>
+          </>
+        ) : error ? (
           <p role="alert">Could not check the tabs. Close this window and try again.</p>
         ) : !review ? (
           <p role="status">Checking open groups…</p>
@@ -131,6 +159,7 @@ function ReviewGroups() {
               Keep this window open. Visiting a tab cancels its one-time sleep. Changing Tabbed
               settings stops the remaining requests.
             </p>
+            {regularTimers}
             <div className="actions">
               <Button variant="secondary" onClick={cancel} disabled={!remaining}>
                 Cancel timer
@@ -146,9 +175,10 @@ function ReviewGroups() {
             <p>
               Start a fresh{' '}
               {review.minutes === 1 ? 'one-minute timer' : review.minutes + '-minute timer'} for the
-              tabs below. This includes older groups named for a website with at least two matching
-              pages.
+              untimed tabs in matching website groups with at least two pages. This includes older
+              groups.
             </p>
+            {regularTimers}
             <label>
               <input
                 type="checkbox"
@@ -194,9 +224,7 @@ function ReviewGroups() {
               this window open until the timer ends.
             </p>
             <div className="actions">
-              <Button variant="secondary" onClick={() => window.location.reload()}>
-                Refresh
-              </Button>
+              {refresh}
               <Button disabled={!targets.length} onClick={start}>
                 Start timer
               </Button>

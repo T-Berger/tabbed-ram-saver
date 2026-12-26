@@ -1,6 +1,6 @@
 # Tabbed – RAM Saver privacy policy
 
-This policy covers Tabbed – RAM Saver, including version 0.2.9.
+This policy covers Tabbed – RAM Saver.
 
 ## What Tabbed uses
 

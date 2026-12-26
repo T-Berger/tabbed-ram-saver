@@ -1,15 +1,29 @@
 import { existingGroupPlan, type ExistingScope } from '@/existingGroupPlan'
+import { reviewHosts } from '@/groups'
 import { preferences } from '@/platform/storage'
-import { matchKey, sleepBlocker } from '@/policy'
+import { matchKey, sleepBlocker, type IdleTimes } from '@/policy'
 
 // This review lives only in its own extension window. Closing the window cancels
 // the run. Never give ownership of a user's groups to the automatic grouper.
-export async function reviewGroups(signal: AbortSignal) {
+export async function reviewGroups(
+  signal: AbortSignal,
+  invalidate: (reason: 'settings' | 'timers') => void,
+) {
   const interrupted = new Set<number>()
   const edited = new Set<number>()
   const membership = new Map<number, number>()
   const sites = new Map<number, string | undefined>()
-  let settingsChanged = false
+  let latestTimers: IdleTimes | undefined
+  let reviewed: chrome.tabs.Tab[] = []
+  function timersChanged(changes: Record<string, chrome.storage.StorageChange>) {
+    if (!changes.idleSince) return
+    const timers = (changes.idleSince.newValue as IdleTimes | undefined) ?? {}
+    latestTimers = timers
+    // Never leave a fresh countdown visible for a tab that acquired a
+    // separate timer after the snapshot (for example via Allow once).
+    if (reviewed.some((t) => !interrupted.has(t.id!) && timers[t.id!] !== undefined))
+      invalidate('timers')
+  }
   function interrupt(id: number) {
     interrupted.add(id)
   }
@@ -59,9 +73,8 @@ export async function reviewGroups(signal: AbortSignal) {
   function groupUpdated(group: chrome.tabGroups.TabGroup) {
     edited.add(group.id)
   }
-  const unwatch = preferences.watch(() => {
-    settingsChanged = true
-  })
+  const unwatch = preferences.watch(() => invalidate('settings'))
+  chrome.storage.session.onChanged.addListener(timersChanged)
   chrome.tabs.onActivated.addListener(activated)
   chrome.tabs.onHighlighted.addListener(highlighted)
   chrome.tabs.onUpdated.addListener(updated)
@@ -75,6 +88,7 @@ export async function reviewGroups(signal: AbortSignal) {
     'abort',
     () => {
       unwatch()
+      chrome.storage.session.onChanged.removeListener(timersChanged)
       chrome.tabs.onActivated.removeListener(activated)
       chrome.tabs.onHighlighted.removeListener(highlighted)
       chrome.tabs.onUpdated.removeListener(updated)
@@ -88,10 +102,11 @@ export async function reviewGroups(signal: AbortSignal) {
     { once: true },
   )
 
-  const [settings, tabs, groups] = await Promise.all([
+  const [settings, tabs, groups, timers] = await Promise.all([
     preferences.getValue(),
     chrome.tabs.query({ windowType: 'normal' }),
     chrome.tabGroups.query({}),
+    chrome.storage.session.get<{ idleSince?: IdleTimes }>('idleSince'),
   ])
   const members = tabs.filter((t) => t.groupId >= 0 && !t.incognito)
   for (const tab of members) {
@@ -101,8 +116,15 @@ export async function reviewGroups(signal: AbortSignal) {
     if (interrupted.has(tab.id)) edited.add(tab.groupId)
   }
   const { groupSleepMinutes: minutes, protectedHosts } = settings
-  const site = existingGroupPlan(members, groups, protectedHosts, 'site')
-  const all = existingGroupPlan(members, groups, protectedHosts, 'all')
+  const hosts = await reviewHosts(groups)
+  const idleSince = latestTimers ?? timers.idleSince ?? {}
+  // An already timed tab can complete a pair for an untimed sibling.
+  // Filter it out only after checking the complete group.
+  const untimed = (tab: chrome.tabs.Tab) => idleSince[tab.id!] === undefined
+  const site = existingGroupPlan(members, groups, protectedHosts, 'site', hosts).filter(untimed)
+  const eligible = existingGroupPlan(members, groups, protectedHosts, 'all')
+  const all = eligible.filter(untimed)
+  reviewed = all
   const originals = new Map(groups.map((g) => [g.id, g]))
 
   async function run(scope: ExistingScope, deadline: number) {
@@ -112,7 +134,7 @@ export async function reviewGroups(signal: AbortSignal) {
     // Each tab must have stayed eligible for the entire countdown. The review
     // never expands to include new tabs, new pages or newly unprotected tabs.
     for (const tab of targets) {
-      if (!minutes || settingsChanged || signal.aborted || Date.now() < deadline) break
+      if (!minutes || signal.aborted || Date.now() < deadline) break
       const id = tab.id!
       if (interrupted.has(id) || edited.has(tab.groupId)) continue
       try {
@@ -121,13 +143,16 @@ export async function reviewGroups(signal: AbortSignal) {
           chrome.tabGroups.get(tab.groupId),
           chrome.tabs.query({ groupId: tab.groupId, windowId: tab.windowId }),
         ])
-        if (latest.groupSleepMinutes !== minutes || latest.mode !== settings.mode) break
+        if (latest.groupSleepMinutes !== minutes || latest.mode !== settings.mode) {
+          invalidate('settings')
+          break
+        }
         const original = originals.get(tab.groupId)
         if (
           !original ||
           original.title !== group.title ||
           original.color !== group.color ||
-          !existingGroupPlan(currentMembers, [group], latest.protectedHosts, scope).some(
+          !existingGroupPlan(currentMembers, [group], latest.protectedHosts, scope, hosts).some(
             (t) => t.id === id,
           )
         )
@@ -136,7 +161,6 @@ export async function reviewGroups(signal: AbortSignal) {
         const reason = sleepBlocker(current, latest.protectedHosts)
         if (
           signal.aborted ||
-          settingsChanged ||
           interrupted.has(id) ||
           edited.has(tab.groupId) ||
           current.windowId !== tab.windowId ||
@@ -163,6 +187,7 @@ export async function reviewGroups(signal: AbortSignal) {
     run,
     grouped: members.length,
     alreadyAsleep: members.filter((t) => t.discarded).length,
+    alreadyTimed: eligible.length - all.length,
   }
 }
 

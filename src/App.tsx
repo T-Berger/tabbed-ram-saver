@@ -50,6 +50,7 @@ export function App() {
   const [confirming, setConfirming] = useState<'all' | number>()
   const keepAwake = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef(false)
+  const refreshTabs = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!editing && restoreFocus.current) {
@@ -59,22 +60,28 @@ export function App() {
   }, [editing])
 
   useEffect(() => {
-    let timer: number
-    let revision = 0
-    const refresh = () => {
-      const request = ++revision
-      clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        chrome.tabs
-          .query({ currentWindow: true, windowType: 'normal' })
-          .then((current) => {
-            if (request === revision) setTabs(current)
-          })
-          .catch(() => {
-            if (request === revision) setError('Could not read the tabs in this window.')
-          })
+    let timer: number | undefined
+    let dirty = false
+    let disposed = false
+    // Keep the first deadline even during continuous title changes. A query
+    // in progress owns the timer slot until it publishes its snapshot.
+    function refresh() {
+      dirty = true
+      if (timer !== undefined) return
+      timer = window.setTimeout(async () => {
+        dirty = false
+        try {
+          const current = await chrome.tabs.query({ currentWindow: true, windowType: 'normal' })
+          if (!disposed) setTabs(current)
+        } catch {
+          if (!disposed) setError('Could not read the tabs in this window.')
+        } finally {
+          timer = undefined
+          if (!disposed && dirty) refresh()
+        }
       }, 50)
     }
+    refreshTabs.current = refresh
     refresh()
     chrome.tabs.onUpdated.addListener(refresh)
     chrome.tabs.onCreated.addListener(refresh)
@@ -90,7 +97,8 @@ export function App() {
       .catch(() => setError('Could not load preferences. Reopen Tabbed to try again.'))
     const unwatch = preferences.watch(setSettings)
     return () => {
-      revision++
+      disposed = true
+      refreshTabs.current = null
       clearTimeout(timer)
       unwatch()
       chrome.tabs.onUpdated.removeListener(refresh)
@@ -114,7 +122,7 @@ export function App() {
   const title = chrome.runtime.getManifest().name
   const [name, descriptor] = title.split(' – ')
   const sleeping = tabs.filter((t) => t.discarded && !t.incognito)
-  const eligible = tabs.filter((t) => canSleep(t, protectedHosts)).length
+  const eligible = tabs.filter((t) => canSleep(t, protectedHosts))
   const host = matchKey(tabs.find((t) => t.active && !t.incognito)?.url, 'site')
   const windowId = tabs[0]?.windowId
 
@@ -156,7 +164,17 @@ export function App() {
     setBusy(true)
     setNotice(action === 'sleep' ? 'Putting tabs to sleep…' : 'Grouping matches…')
     try {
-      const { changed, failed, detailsFailed } = await runAction({ action, windowId })
+      const request: Request = { action, windowId }
+      if (action === 'sleep') {
+        // The worker may skip a changed page, but cannot add a new one to
+        // the set represented by the button the user clicked.
+        request.targets = eligible.map(({ id, url, lastAccessed }) => ({
+          id: id!,
+          url: url!,
+          lastAccessed,
+        }))
+      }
+      const { changed, failed, detailsFailed } = await runAction(request)
       const message =
         action === 'sleep'
           ? changed
@@ -169,12 +187,7 @@ export function App() {
         ? ' Could not save group details for ' + countTabs(detailsFailed) + '.'
         : ''
       setNotice(message + details + (failed ? ' Skipped ' + countTabs(failed) + '.' : ''))
-      // A failure refreshing the count cannot undo a completed Chrome action.
-      try {
-        setTabs(await chrome.tabs.query({ windowId, windowType: 'normal' }))
-      } catch {
-        setError('Could not refresh tab counts. Reopen Tabbed to refresh them.')
-      }
+      refreshTabs.current?.()
     } catch {
       setError('Chrome could not finish that action. Try again.')
       setNotice('')
@@ -210,12 +223,12 @@ export function App() {
             <div className="actions quick">
               <Button
                 onClick={() => act('sleep')}
-                disabled={busy || !eligible}
+                disabled={busy || !eligible.length}
                 aria-describedby="save-edits"
                 title="Put eligible background tabs in this window to sleep"
               >
                 <Moon size={18} aria-hidden="true" />
-                {eligible ? 'Sleep ' + countTabs(eligible) : 'Sleep now'}
+                {eligible.length ? 'Sleep ' + countTabs(eligible.length) : 'Sleep now'}
               </Button>
               <Button
                 variant="secondary"

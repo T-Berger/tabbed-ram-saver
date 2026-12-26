@@ -62,28 +62,43 @@ async function remember(duplicate = false, flag = false) {
 }
 afterEach(() => vi.unstubAllGlobals())
 
+it('requires the original IDs on reload even when a new window has an identical group', async () => {
+  const saved = await remember()
+  const original = example(0)
+  const copy = example(100)
+  expect(
+    Object.keys(await matchRecovery(saved, settings, original.tabs, [original.group], false)),
+  ).toEqual(['3'])
+  expect(await matchRecovery(saved, settings, copy.tabs, [copy.group], false)).toEqual({})
+  expect(Object.keys(await matchRecovery(saved, settings, copy.tabs, [copy.group], true))).toEqual([
+    '103',
+  ])
+})
+
 it('matches only the reviewed member after a full ID turnover, including when Chrome resets the flag', async () => {
   const saved = await remember()
   const { tabs, group } = example(100)
   tabs[0]!.autoDiscardable = true
-  expect(Object.keys(await matchRecovery(saved, settings, tabs, [group]))).toEqual(['103'])
-  expect(await matchRecovery(saved, { ...settings, groupSleepMinutes: 5 }, tabs, [group])).toEqual(
-    {},
-  )
-  expect(await matchRecovery(saved, settings, tabs, [{ ...group, shared: true }])).toEqual({})
+  expect(Object.keys(await matchRecovery(saved, settings, tabs, [group], true))).toEqual(['103'])
+  expect(
+    await matchRecovery(saved, { ...settings, groupSleepMinutes: 5 }, tabs, [group], true),
+  ).toEqual({})
+  expect(await matchRecovery(saved, settings, tabs, [{ ...group, shared: true }], true)).toEqual({})
   tabs[1]!.url += 'changed'
-  expect(await matchRecovery(saved, settings, tabs, [group])).toEqual({})
+  expect(await matchRecovery(saved, settings, tabs, [group], true)).toEqual({})
 })
 it('refuses partial ID replacements, ambiguous duplicates and newly applied blocks', async () => {
   const original = example(0)
   const saved = await remember()
   original.tabs[0]!.id = 100
-  expect(await matchRecovery(saved, settings, original.tabs, [original.group])).toEqual({})
+  expect(await matchRecovery(saved, settings, original.tabs, [original.group], true)).toEqual({})
   const next = example(10, true)
-  expect(await matchRecovery(await remember(true), settings, next.tabs, [next.group])).toEqual({})
+  expect(
+    await matchRecovery(await remember(true), settings, next.tabs, [next.group], true),
+  ).toEqual({})
   const fresh = example(100)
   expect(
-    await matchRecovery(await remember(false, true), settings, fresh.tabs, [fresh.group]),
+    await matchRecovery(await remember(false, true), settings, fresh.tabs, [fresh.group], true),
   ).toEqual({})
   const other = example(200)
   expect(
@@ -92,6 +107,7 @@ it('refuses partial ID replacements, ambiguous duplicates and newly applied bloc
       settings,
       [...fresh.tabs, ...other.tabs],
       [fresh.group, other.group],
+      true,
     ),
   ).toEqual({})
 })

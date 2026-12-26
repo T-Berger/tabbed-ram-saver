@@ -10,12 +10,13 @@ export function existingGroupPlan(
   groups: chrome.tabGroups.TabGroup[],
   protectedHosts: readonly string[],
   scope: ExistingScope,
+  hosts?: Map<number, string>,
 ): chrome.tabs.Tab[] {
   const windows = new Map(
     groups.filter((g) => !g.shared && g.id >= 0 && g.windowId >= 0).map((g) => [g.id, g.windowId]),
   )
   const ids = new Set(windows.keys())
-  const eligible = scope === 'all' ? ids : matchingGroupIds(tabs, groups, ids, 'site')
+  const eligible = scope === 'all' ? ids : matchingGroupIds(tabs, groups, hosts ?? ids, 'site')
 
   return tabs.filter((tab) => {
     if (!eligible.has(tab.groupId) || windows.get(tab.groupId) !== tab.windowId) return false

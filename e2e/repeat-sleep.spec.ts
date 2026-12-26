@@ -229,3 +229,57 @@ test('a failed ownership lookup during a quick rename cannot leave repeat permis
     discarded: false,
   })
 })
+
+test('a queued alarm cannot beat an edit and immediate restoration of a repeat group', async ({
+  extension: { popup, worker },
+}) => {
+  const pair = await sleepingPair(popup, 'race.test')
+  const other = await openTab(popup, 'https://other.test/')
+  const review = await enable(popup)
+  await review.close()
+  await wakeAndLeave(popup, pair.id)
+  await expect.poll(() => groupedTimers(popup)).toEqual([pair.id])
+  await drainWorker(popup)
+  // Hold a move in the worker queue so a refresh, alarm and both edits
+  // arrive before the first queued refresh can consume the change markers.
+  await worker.evaluate(() => {
+    const session = chrome.storage.session
+    const get = session.get.bind(session)
+    const now = Date.now()
+    Date.now = () => now + 65_000
+    chrome.alarms.onAlarm.addListener(() => void session.set({ alarmSeen: true }))
+    session.get = (async (key: string) => {
+      if (key === 'repeatSleepTabs') {
+        session.get = get
+        await new Promise<void>((resolve) => {
+          function resume(changes: Record<string, chrome.storage.StorageChange>) {
+            if (changes.resume) {
+              session.onChanged.removeListener(resume)
+              resolve()
+            }
+          }
+          session.onChanged.addListener(resume)
+          void session.set({ waiting: true })
+        })
+      }
+      return get(key)
+    }) as unknown as typeof session.get
+  })
+  const seen = (key: string) =>
+    popup.evaluate(async (key) => (await chrome.storage.session.get(key))[key], key)
+  await popup.evaluate((id) => chrome.tabs.move(id, { index: 0 }), other)
+  await expect.poll(() => seen('waiting')).toBe(true)
+  await popup.evaluate((id) => chrome.tabs.update(id, { active: true }), other)
+  await popup.evaluate(() => chrome.alarms.create('check-idle-tabs', { when: Date.now() + 100 }))
+  await expect.poll(() => seen('alarmSeen')).toBe(true)
+  await popup.evaluate(async (group) => {
+    await chrome.tabGroups.update(group, { title: 'Edited' })
+    await chrome.tabGroups.update(group, { title: 'race.test' })
+    await chrome.storage.session.set({ resume: true })
+  }, pair.groupId)
+  await drainWorker(popup)
+  expect(await seen('repeatSleepTabs')).toEqual({})
+  expect(await popup.evaluate((id) => chrome.tabs.get(id), pair.id)).toMatchObject({
+    discarded: false,
+  })
+})

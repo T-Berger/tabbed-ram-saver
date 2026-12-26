@@ -62,11 +62,15 @@ export default defineBackground(() => {
   // the next query, including when a sleeping worker was just woken.
   const changes = {
     groups: new Set<number>(),
+    pendingEdits: new Map<number, number>(),
     members: new Set<number>(),
     revoked: new Set<number>(),
     pages: new Set<number>(),
   }
   let navigations = new Map<number, string | undefined>()
+  // A queued refresh can consume general invalidations while a manual
+  // command is pending, including a reload at the exact same address.
+  const manualRequests = new Set<Set<number>>()
   let refreshQueued = false
   function refreshTimers() {
     if (refreshQueued) return
@@ -106,10 +110,26 @@ export default defineBackground(() => {
 
   // Register at script evaluation time so Chrome starts us when it restores
   // a session, even before a tab event or the first periodic alarm.
-  chrome.runtime.onStartup.addListener(refreshTimers)
+  let browserStartup = false
+  chrome.runtime.onStartup.addListener(() => {
+    browserStartup = true
+    refreshTimers()
+  })
+  // Chromium started with --load-extension reinstalls the unpacked build on
+  // each launch instead of sending onStartup. A fresh install has no saved
+  // approvals. Neither re-enabling an extension nor an update is an install.
+  chrome.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason === 'install') browserStartup = true
+  })
   const startupRevision = timerRevision
   void enqueue(async () => {
-    if (await restoreRepeat(() => timerRevision !== startupRevision)) refreshTimers()
+    if (
+      await restoreRepeat(
+        () => timerRevision !== startupRevision,
+        () => browserStartup,
+      )
+    )
+      refreshTimers()
   })
 
   chrome.storage.local.onChanged.addListener((events) => {
@@ -226,6 +246,7 @@ export default defineBackground(() => {
     // Both sleep modes must invalidate a pending discard even on reload,
     // when the tab ID, URL and last activation can all stay the same.
     if (change.url || change.status === 'loading') {
+      for (const pages of manualRequests) pages.add(id)
       changes.pages.add(id)
       refreshTimers()
     }
@@ -273,6 +294,10 @@ export default defineBackground(() => {
   })
   chrome.tabGroups.onUpdated.addListener((group) => {
     changes.groups.add(group.id)
+    // An earlier queued scan may clear the transient group set before this
+    // edit reaches the queue. Block all intervening alarms until it settles.
+    const pending = changes.pendingEdits
+    pending.set(group.id, (pending.get(group.id) ?? 0) + 1)
     // Chrome emits a blank group update before our naming request. Read
     // ownership at event time, before the queued writes can claim this ID.
     const changed = checkGroupUpdate(group).then(
@@ -287,6 +312,10 @@ export default defineBackground(() => {
         await checkRepeatGroup(group)
       } catch {
         await requireSleepReset()
+      } finally {
+        const remaining = (pending.get(group.id) ?? 1) - 1
+        if (remaining > 0) pending.set(group.id, remaining)
+        else pending.delete(group.id)
       }
     })
     refreshTimers()
@@ -311,7 +340,11 @@ export default defineBackground(() => {
         enqueue(async () => 1).then(reply, () => reply(null))
         return true
       }
-      if (message?.action === 'enableRepeat' || message?.action === 'stopRepeat') {
+      if (
+        message?.action === 'enableRepeat' ||
+        message?.action === 'stopRepeat' ||
+        message?.action === 'shortenRepeat'
+      ) {
         if (sender.url !== chrome.runtime.getURL('existing-groups.html')) return false
         if (message.action === 'stopRepeat') timerRevision++
         const revision = timerRevision
@@ -336,14 +369,24 @@ export default defineBackground(() => {
         !['sleep', 'group'].includes(message.action)
       )
         return false
+      const pages = new Set<number>()
+      if (message.action === 'sleep') manualRequests.add(pages)
       enqueue(async () => {
         const settings = await preferences.getValue()
         if (message.action === 'sleep')
-          return sleepTabs(settings, () => watchedHosts, message.windowId)
+          return sleepTabs(
+            settings,
+            () => watchedHosts,
+            message.windowId,
+            { ...changes, pages },
+            message.targets,
+          )
         const result = await groupTabs(message.windowId, settings.mode)
         if (result.changed && settings.groupSleepMinutes) refreshTimers()
         return result
-      }).then(reply, () => reply(null))
+      })
+        .finally(() => manualRequests.delete(pages))
+        .then(reply, () => reply(null))
       return true
     },
   )

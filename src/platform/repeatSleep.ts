@@ -1,4 +1,5 @@
-import { matchingGroupIds } from '../groups'
+import { matchingGroupIds, reviewHosts, reviewLabelKey } from '../groups'
+import { groupTitle } from '../groupTitle'
 import { matchKey } from '../policy'
 import { preferences, type Settings } from './storage'
 import { requireSleepReset } from './sleepExceptions'
@@ -20,6 +21,7 @@ export type RepeatRequest =
       minutes: number
     }
   | { action: 'stopRepeat' }
+  | { action: 'shortenRepeat' }
 
 async function readEntries(): Promise<Entries> {
   const saved = await chrome.storage.session.get<{ repeatSleepTabs?: Entries }>(repeatKey)
@@ -46,7 +48,7 @@ function sameGroup(group: chrome.tabGroups.TabGroup, entry: Entry) {
     group.id === entry.group &&
     group.windowId === entry.window &&
     group.color === entry.color &&
-    group.title === entry.host
+    group.title === (entry.title ?? entry.host)
   )
 }
 
@@ -67,7 +69,7 @@ async function snapshot() {
     chrome.tabGroups.query({}),
     readEntries(),
   ])
-  const matching = matchingGroupIds(tabs, groups, new Set(groups.map((g) => g.id)), 'site')
+  const matching = matchingGroupIds(tabs, groups, await reviewHosts(groups), 'site')
   const candidates =
     settings.groupSleepMinutes && settings.mode === 'site'
       ? tabs.filter(
@@ -116,7 +118,7 @@ export async function refreshRecovery() {
 
 // Consume the stored snapshot once, before processing queued tab events. A
 // cold worker in an ongoing Chrome session must not resurrect approvals.
-export async function restoreRepeat(canceled: () => boolean) {
+export async function restoreRepeat(canceled: () => boolean, browserStartup: () => boolean) {
   if ((await chrome.storage.session.get(repeatKey))[repeatKey] !== undefined) return false
   const saved = await savedRecovery()
   if (!saved) return false
@@ -131,7 +133,8 @@ export async function restoreRepeat(canceled: () => boolean) {
       chrome.tabs.query({ windowType: 'normal' }),
       chrome.tabGroups.query({}),
     ])
-    entries = await matchRecovery(saved, settings, tabs, groups)
+    entries = await matchRecovery(saved, settings, tabs, groups, browserStartup())
+    if (!browserStartup() && wait >= 900) break
     if (Object.keys(entries).length === saved.groups.reduce((n, g) => n + g.approved.length, 0))
       break
   }
@@ -145,7 +148,15 @@ export async function previewRepeat() {
   await chrome.runtime.sendMessage({ action: 'repeatReady' }).catch(() => {})
   const { entries, candidates } = await snapshot()
   const saved = await savedRecovery()
-  return { enrolled: Object.keys(entries).length, candidates, remembered: !!saved }
+  const longNames = new Set(
+    Object.values(entries)
+      .filter(
+        (entry) =>
+          (entry.title ?? entry.host) === entry.host && groupTitle(entry.host) !== entry.host,
+      )
+      .map((entry) => entry.group),
+  ).size
+  return { enrolled: Object.keys(entries).length, candidates, remembered: !!saved, longNames }
 }
 
 async function send(message: RepeatRequest) {
@@ -171,8 +182,59 @@ export async function stopRepeat() {
   await send({ action: 'stopRepeat' })
 }
 
+export async function shortenRepeat() {
+  await send({ action: 'shortenRepeat' })
+}
+
+// Only shorten approved website groups, on request. Do not claim ownership,
+// rename a custom group or change its color or membership.
+async function shortenApproved(canceled: () => boolean) {
+  const entries = await readEntries()
+  const visited = new Set<number>()
+  for (const entry of Object.values(entries)) {
+    if (visited.has(entry.group)) continue
+    visited.add(entry.group)
+    const title = groupTitle(entry.host)
+    if ((entry.title ?? entry.host) !== entry.host || title === entry.host) continue
+    const [group, tabs] = await Promise.all([
+      chrome.tabGroups.get(entry.group),
+      chrome.tabs.query({ groupId: entry.group }),
+    ])
+    if (
+      canceled() ||
+      !sameGroup(group, entry) ||
+      !matchingGroupIds(tabs, [group], new Set([entry.group]), 'site').has(entry.group)
+    )
+      continue
+    const updated = await chrome.tabGroups.update(entry.group, { title })
+    if (updated?.title !== title || updated.color !== entry.color || updated.shared) continue
+    for (const item of Object.values(entries)) if (item.group === entry.group) item.title = title
+    await save(entries)
+  }
+  return Object.keys(entries).length
+}
+
 export async function changeRepeat(request: RepeatRequest, canceled: () => boolean) {
-  if (request.action === 'stopRepeat') return save({})
+  if (request.action === 'stopRepeat') {
+    const entries: Entries = await readEntries().catch(() => ({}))
+    await save({})
+    // Let the user opt back in to a short label during this session. Keep
+    // no tab IDs or permissions, and never let this prevent revocation.
+    const labels = Object.values(entries).filter((e) => e.title && e.title !== e.host)
+    if (labels.length)
+      await chrome.storage.session
+        .set(
+          Object.fromEntries(
+            labels.map(({ group, title, host, color }) => [
+              reviewLabelKey(group),
+              { title, host, color },
+            ]),
+          ),
+        )
+        .catch(() => {})
+    return 0
+  }
+  if (request.action === 'shortenRepeat') return shortenApproved(canceled)
   const { entries, candidates, groups, minutes } = await snapshot()
   if (
     !minutes ||
@@ -187,7 +249,7 @@ export async function changeRepeat(request: RepeatRequest, canceled: () => boole
     if (
       !tab ||
       !group ||
-      group.title !== target.host ||
+      matchKey(tab.url, 'site') !== target.host ||
       group.windowId !== target.window ||
       tab.groupId !== group.id ||
       tab.windowId !== target.window
@@ -197,6 +259,7 @@ export async function changeRepeat(request: RepeatRequest, canceled: () => boole
       window: target.window,
       group: target.group,
       host: target.host,
+      title: group.title!,
       color: group.color,
     }
   }
@@ -226,7 +289,12 @@ export async function repeatMatches(
   const groups = new Set<number>()
   if (!Object.keys(entries).length) return { ids, groups }
   const current = await chrome.tabGroups.query({})
-  const valid = matchingGroupIds(tabs, current, new Set(current.map((g) => g.id)), 'site')
+  const valid = matchingGroupIds(
+    tabs,
+    current,
+    new Map(Object.values(entries).map((entry) => [entry.group, entry.host])),
+    'site',
+  )
   const byId = new Map(tabs.map((t) => [t.id, t]))
   let changed = false
   for (const [key, entry] of Object.entries(entries)) {
@@ -268,7 +336,7 @@ export async function stillRepeats(tab: chrome.tabs.Tab) {
     !!entry &&
     sameTab(tab, entry) &&
     sameGroup(group, entry) &&
-    matchingGroupIds(members, [group], new Set([group.id]), 'site').has(group.id)
+    matchingGroupIds(members, [group], new Map([[group.id, entry.host]]), 'site').has(group.id)
   )
 }
 

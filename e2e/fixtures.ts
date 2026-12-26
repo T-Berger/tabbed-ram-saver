@@ -30,14 +30,28 @@ export const test = base.extend<{ extension: { popup: Page; worker: Worker } }>(
 })
 
 export async function openTab(page: Page, url: string, pinned = false) {
+  // Attach Playwright's routes before starting the background navigation.
+  // Creating a tab directly at its URL can race the request interceptor.
+  const ready = page.context().waitForEvent('page')
   const id = await page.evaluate(async (opts) => (await chrome.tabs.create(opts)).id!, {
-    url,
+    url: 'about:blank',
     pinned,
     active: false,
   })
+  await ready
+  await page.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id, url })
   await expect
-    .poll(() => page.evaluate(async (id) => (await chrome.tabs.get(id)).status, id))
-    .toBe('complete')
+    .poll(
+      () =>
+        page.evaluate(async (id) => {
+          const tab = await chrome.tabs.get(id)
+          return [tab.url, tab.status]
+        }, id),
+      {
+        timeout: 15_000,
+      },
+    )
+    .toEqual([new URL(url).href, 'complete'])
   return id
 }
 

@@ -1,4 +1,5 @@
 import { managedMatches, stillMatches } from './groups'
+import type { Request } from './platform/actions'
 import { recoveryKey } from './platform/repeatRecovery'
 import { preferences, type Settings } from './platform/storage'
 import { repeatKey, repeatMatches, stillRepeats, followDiscard } from './platform/repeatSleep'
@@ -150,13 +151,21 @@ export async function sleepTabs(
   settings: Settings,
   currentProtections: () => readonly string[] | null,
   windowId?: number,
-  changes?: { groups: Set<number>; members: Set<number>; revoked: Set<number>; pages: Set<number> },
+  changes?: {
+    groups: Set<number>
+    pendingEdits: Map<number, number>
+    members: Set<number>
+    revoked: Set<number>
+    pages: Set<number>
+  },
+  targets?: Request['targets'],
 ) {
   const tabs = await chrome.tabs.query({
     windowType: 'normal',
     ...(windowId === undefined ? {} : { windowId }),
   })
   const automatic = windowId === undefined
+  const manual = new Map(targets?.map((t) => [t.id, t]))
   const grouped = automatic && settings.groupSleepMinutes > 0
   const now = Date.now()
   const cutoff = now - (grouped ? settings.groupSleepMinutes : settings.minutes) * 60_000
@@ -172,7 +181,7 @@ export async function sleepTabs(
   }
   function groupChanged(groupId: number) {
     if (!changes) return false
-    if (changes.groups.has(groupId)) return true
+    if (changes.groups.has(groupId) || changes.pendingEdits.has(groupId)) return true
     for (const id of changes.members) {
       if (membership.get(id) === groupId) return true
     }
@@ -183,6 +192,10 @@ export async function sleepTabs(
   let failed = 0
   for (const tab of tabs) {
     if (tab.id === undefined || !canSleep(tab, settings.protectedHosts, exceptions)) continue
+    if (!automatic) {
+      const target = manual.get(tab.id)
+      if (!target || target.url !== tab.url || target.lastAccessed !== tab.lastAccessed) continue
+    }
     const since = tracked?.idle[tab.id]
     if (tracked && (since === undefined || since > cutoff)) continue
     try {
@@ -203,6 +216,7 @@ export async function sleepTabs(
       if (
         current.windowId !== tab.windowId ||
         current.url !== tab.url ||
+        (!automatic && current.lastAccessed !== tab.lastAccessed) ||
         changes?.pages.has(tab.id) ||
         (grouped && (current.groupId !== tab.groupId || groupChanged(tab.groupId))) ||
         (grouped && changes?.revoked.has(tab.id)) ||
@@ -215,7 +229,7 @@ export async function sleepTabs(
       if (result?.discarded) {
         changed++
         if (grouped && result.id !== undefined) membership.set(result.id, tab.groupId)
-        if (repeat) await followDiscard(tab.id, result)
+        if (repeat || !automatic) await followDiscard(tab.id, result)
         else if (exceptions?.has(tab.id)) await revokeExceptions([exceptionKey(tab.id)])
       } else failed++
     } catch {

@@ -1,4 +1,5 @@
 import { matchingGroupIds } from '../groups'
+import { matchKey } from '../policy'
 import type { Settings } from './storage'
 
 export const recoveryKey = 'repeatRecovery'
@@ -6,6 +7,7 @@ export type RepeatEntry = {
   group: number
   window: number
   host: string
+  title?: string
   color: chrome.tabGroups.TabGroup['color']
   // Old session-only approvals were always for tabs with auto-discard off.
   autoDiscardable?: boolean
@@ -34,7 +36,14 @@ async function describe(
   groups: chrome.tabGroups.TabGroup[],
   salt: string,
 ) {
-  const valid = matchingGroupIds(tabs, groups, new Set(groups.map((g) => g.id)), 'site')
+  // The exact title is part of the signed-off snapshot below. Check all
+  // members against their real host, never infer a host from the short title.
+  const hosts = new Map<number, string>()
+  for (const tab of tabs) {
+    const host = matchKey(tab.url, 'site')
+    if (host && tab.groupId >= 0) hosts.set(tab.groupId, host)
+  }
+  const valid = matchingGroupIds(tabs, groups, hosts, 'site')
   return Promise.all(
     groups
       .filter((g) => valid.has(g.id))
@@ -77,7 +86,8 @@ export async function persistRepeat(
         entry &&
         entry.group === group.id &&
         entry.window === group.windowId &&
-        entry.host === group.title &&
+        entry.host === matchKey(tab.url, 'site') &&
+        (entry.title ?? entry.host) === group.title &&
         entry.color === group.color &&
         (entry.autoDiscardable ?? false) === tab.autoDiscardable
       )
@@ -112,6 +122,7 @@ export async function matchRecovery(
   settings: Settings,
   tabs: chrome.tabs.Tab[],
   groups: chrome.tabGroups.TabGroup[],
+  browserStartup: boolean,
 ) {
   const entries: Entries = {}
   if (
@@ -131,6 +142,9 @@ export async function matchRecovery(
         group.windowId === record.window &&
         members.every((tab, i) => tab.id === record.members[i]),
     )
+    // Closing a whole window can remove every original ID in a live session.
+    // Only a browser startup permits recovery by signature alone.
+    if (!exact && !browserStartup) continue
     const sameSession =
       groups.some((g) => g.id === record.group) ||
       tabs.some(
@@ -149,7 +163,8 @@ export async function matchRecovery(
       entries[tab.id] = {
         group: group.id,
         window: group.windowId,
-        host: group.title!,
+        host: matchKey(tab.url, 'site')!,
+        title: group.title!,
         color: group.color,
         autoDiscardable: tab.autoDiscardable,
       }

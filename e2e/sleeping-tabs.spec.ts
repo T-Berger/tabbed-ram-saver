@@ -171,3 +171,123 @@ test('a URL used as a title stays out of the list and the tooltip', async ({
   await expect(row).not.toContainText('private=123')
   await expect(row.getByRole('button')).toHaveAttribute('title', 'Untitled tab')
 })
+
+test('continuous title updates cannot starve the sleeping list refresh', async ({
+  extension: { popup },
+}) => {
+  const id = await openTab(popup, 'https://background.test/')
+  await expect(popup.getByRole('button', { name: 'Sleep 1 tab' })).toBeEnabled()
+  const view = popup.getByRole('button', { name: /View sleeping tabs/ })
+  await view.click()
+  const list = popup.getByRole('dialog', { name: 'Sleeping tabs' })
+  await expect(list).toContainText('No tabs are asleep')
+  const interval = await popup.evaluate(() => {
+    let count = 0
+    return window.setInterval(() => {
+      document.title = 'Updating ' + ++count
+    }, 10)
+  })
+  try {
+    await expect(popup).toHaveTitle(/Updating \d{2,}/)
+    await popup.evaluate((id) => chrome.tabs.discard(id), id)
+    await expect(list).toContainText('background.test')
+    await expect(view).toContainText('1 tab asleep')
+    await expect.poll(async () => (await toolbar(popup)).badge).toBe('1')
+  } finally {
+    await popup.evaluate((timer) => window.clearInterval(timer), interval)
+  }
+})
+
+test('manual sleep skips new tabs and changed pages absent from the preview', async ({
+  extension: { popup },
+}) => {
+  await openTab(popup, 'https://unchanged.test/')
+  const changed = await openTab(popup, 'https://changed.test/first')
+  const sleep = popup.getByRole('button', { name: 'Sleep 2 tabs' })
+  await expect(sleep).toBeEnabled()
+  // Hold just the popup's preview at the initial snapshot. The worker must
+  // still query the actual tabs and narrow its request to the original pages.
+  await popup.evaluate(async () => {
+    const query = chrome.tabs.query.bind(chrome.tabs)
+    const preview = await query({ currentWindow: true, windowType: 'normal' })
+    chrome.tabs.query = (async (opts: chrome.tabs.QueryInfo) =>
+      opts.currentWindow && opts.windowType === 'normal'
+        ? preview
+        : query(opts)) as typeof chrome.tabs.query
+  })
+  const fresh = await openTab(popup, 'https://new.test/')
+  await popup.evaluate(
+    (id) => chrome.tabs.update(id, { url: 'https://changed.test/second' }),
+    changed,
+  )
+  await expect
+    .poll(() => popup.evaluate((id) => chrome.tabs.get(id), changed))
+    .toMatchObject({ url: 'https://changed.test/second', status: 'complete' })
+  await sleep.click()
+  await expect(popup.getByText('1 tab put to sleep.')).toBeVisible()
+  expect(
+    await popup.evaluate(async () =>
+      (await chrome.tabs.query({ discarded: true })).map((t) => t.url),
+    ),
+  ).toEqual(['https://unchanged.test/'])
+  for (const id of [changed, fresh])
+    expect(await popup.evaluate((id) => chrome.tabs.get(id), id)).toMatchObject({
+      discarded: false,
+    })
+})
+
+test('a same-address reload while manual sleep is queued invalidates the click', async ({
+  extension: { popup, worker },
+}) => {
+  const target = await openTab(popup, 'https://same.test/draft')
+  const other = await openTab(popup, 'https://other.test/', true)
+  await worker.evaluate(() => {
+    const session = chrome.storage.session
+    const get = session.get.bind(session)
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message.action === 'sleep') void session.set({ clicked: true })
+    })
+    session.get = (async (key: string) => {
+      if (key === 'repeatSleepTabs') {
+        session.get = get
+        await new Promise<void>((resolve) => {
+          function resume(changes: Record<string, chrome.storage.StorageChange>) {
+            if (changes.resume) {
+              session.onChanged.removeListener(resume)
+              resolve()
+            }
+          }
+          session.onChanged.addListener(resume)
+          void session.set({ waiting: true })
+        })
+      }
+      return get(key)
+    }) as unknown as typeof session.get
+  })
+  const seen = (key: string) =>
+    popup.evaluate(async (key) => (await chrome.storage.session.get(key))[key], key)
+  await popup.evaluate((id) => chrome.tabs.move(id, { index: 1 }), target)
+  await expect.poll(() => seen('waiting')).toBe(true)
+  await popup.evaluate((id) => chrome.tabs.reload(id), other)
+  await popup.getByRole('button', { name: 'Sleep 1 tab' }).click()
+  await expect.poll(() => seen('clicked')).toBe(true)
+  await popup.evaluate(
+    (id) =>
+      new Promise<void>((resolve) => {
+        function loaded(tabId: number, info: chrome.tabs.OnUpdatedInfo) {
+          if (tabId === id && info.status === 'complete') {
+            chrome.tabs.onUpdated.removeListener(loaded)
+            resolve()
+          }
+        }
+        chrome.tabs.onUpdated.addListener(loaded)
+        void chrome.tabs.reload(id)
+      }),
+    target,
+  )
+  await popup.evaluate(() => chrome.storage.session.set({ resume: true }))
+  await expect(popup.getByText('No tabs ready for sleep.')).toBeVisible()
+  expect(await popup.evaluate((id) => chrome.tabs.get(id), target)).toMatchObject({
+    discarded: false,
+  })
+})

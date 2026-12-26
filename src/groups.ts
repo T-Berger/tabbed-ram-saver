@@ -1,4 +1,5 @@
 import { flagGroup } from './platform/groupWarnings'
+import { groupTitle } from './groupTitle'
 import { isWebTab, matchKey, type MatchMode } from './policy'
 
 export interface Batch {
@@ -40,12 +41,13 @@ export function planGroups(
 
 const colors = ['purple', 'blue', 'green', 'orange', 'pink', 'cyan', 'yellow', 'red'] as const
 const ownerKey = (id: number) => 'tabbed-ram-saver-group-' + id
+export const reviewLabelKey = (id: number) => 'review-label-' + id
 
 export async function forgetGroup(id: number) {
-  await chrome.storage.session.remove(ownerKey(id))
+  await chrome.storage.session.remove([ownerKey(id), reviewLabelKey(id)])
 }
 
-type GroupRecord = { title: string; color: chrome.tabGroups.TabGroup['color'] }
+type GroupRecord = { title: string; color: chrome.tabGroups.TabGroup['color']; host?: string }
 
 function groupEdited(group: chrome.tabGroups.TabGroup, record: GroupRecord) {
   return group.shared || record.title !== (group.title ?? '') || record.color !== group.color
@@ -54,6 +56,10 @@ function groupEdited(group: chrome.tabGroups.TabGroup, record: GroupRecord) {
 export async function checkGroupUpdate(group: chrome.tabGroups.TabGroup) {
   const key = ownerKey(group.id)
   const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(key)
+  const labelKey = reviewLabelKey(group.id)
+  const labels = await chrome.storage.session.get<Record<string, GroupRecord>>(labelKey)
+  if (labels[labelKey] && groupEdited(group, labels[labelKey]))
+    await chrome.storage.session.remove(labelKey)
   return saved[key] && groupEdited(group, saved[key])
 }
 
@@ -61,12 +67,12 @@ async function ownedGroups(groups: chrome.tabGroups.TabGroup[]) {
   const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(
     groups.map((g) => ownerKey(g.id)),
   )
-  const managed = new Set<number>()
+  const managed = new Map<number, string>()
   for (const group of groups) {
     const record = saved[ownerKey(group.id)]
     if (!record) continue
     if (!groupEdited(group, record)) {
-      managed.add(group.id)
+      managed.set(group.id, record.host ?? record.title)
     } else {
       await forgetGroup(group.id)
     }
@@ -74,12 +80,27 @@ async function ownedGroups(groups: chrome.tabGroups.TabGroup[]) {
   return managed
 }
 
+// Only an unchanged label set by Tabbed can substitute a short name for
+// a host in a new consent prompt. This never grants group ownership.
+export async function reviewHosts(groups: chrome.tabGroups.TabGroup[]) {
+  const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(
+    groups.flatMap((g) => [ownerKey(g.id), reviewLabelKey(g.id)]),
+  )
+  const hosts = new Map<number, string>()
+  for (const group of groups) {
+    const record = saved[ownerKey(group.id)] ?? saved[reviewLabelKey(group.id)]
+    if (record?.host && !groupEdited(group, record)) hosts.set(group.id, record.host)
+    else if (group.title) hosts.set(group.id, group.title)
+  }
+  return hosts
+}
+
 // Only intact, matching groups may participate in automatic grouped sleep.
 // An active member can complete a pair even though it must stay awake itself.
 export function matchingGroupIds(
   tabs: chrome.tabs.Tab[],
   groups: chrome.tabGroups.TabGroup[],
-  managed: Set<number>,
+  managed: Set<number> | Map<number, string>,
   mode: MatchMode,
 ): Set<number> {
   const members = new Map<number, chrome.tabs.Tab[]>()
@@ -94,13 +115,16 @@ export function matchingGroupIds(
     const list = members.get(group.id)
     if (group.shared || !list || list.length < 2) continue
     const key = matchKey(list[0]?.url, mode)
+    // Display labels are deliberately lossy. Only verified metadata may
+    // substitute a full hostname for the literal title of a personal group.
+    const host = managed instanceof Map ? managed.get(group.id) : group.title
     if (
       key &&
       list.every(
         (tab) =>
           tab.windowId === group.windowId &&
           isWebTab(tab) &&
-          matchKey(tab.url, 'site') === group.title &&
+          matchKey(tab.url, 'site') === host &&
           matchKey(tab.url, mode) === key,
       )
     )
@@ -220,7 +244,9 @@ async function claimGroup(
   const named = await chrome.tabGroups.update(id, record)
   if (!named) throw new Error('Group update failed')
   if (groupEdited(named, record) || edits.groups.has(id)) return
-  await chrome.storage.session.set({ [ownerKey(id)]: record })
+  await chrome.storage.session.set({
+    [ownerKey(id)]: { ...record, host: matchKey(members[0]?.url, 'site') },
+  })
   if (edits.groups.has(id)) await forgetGroup(id)
 }
 
@@ -251,11 +277,11 @@ async function applyGroups(
   const byId = new Map(groups.map((group) => [group.id, group]))
   for (const tab of tabs) {
     // A group can be down to one tab that has since navigated elsewhere.
-    if (managed.has(tab.groupId) && byId.get(tab.groupId)?.title !== matchKey(tab.url, 'site')) {
+    if (managed.has(tab.groupId) && managed.get(tab.groupId) !== matchKey(tab.url, 'site')) {
       managed.delete(tab.groupId)
     }
   }
-  const batches = planGroups(tabs, mode, managed)
+  const batches = planGroups(tabs, mode, new Set(managed.keys()))
   let changed = 0
   let failed = 0
   let detailsFailed = 0
@@ -284,7 +310,7 @@ async function applyGroups(
       if (automatic?.cancelled()) break
       if (tabIds.some((id) => edits.tabs.has(id))) continue
       if (batch.groupId === undefined) {
-        const title = matchKey(current[0]?.url, 'site')!
+        const title = groupTitle(matchKey(current[0]?.url, 'site')!)
         const color = colors[nextColor++ % colors.length]!
         const id = await chrome.tabs.group({ createProperties: { windowId }, tabIds })
         // Chrome already grouped these tabs. A naming or ownership write
@@ -306,7 +332,8 @@ async function applyGroups(
           tabIds.some((id) => edits.tabs.has(id)) ||
           group.shared ||
           group.windowId !== windowId ||
-          group.title !== matchKey(current[0]?.url, 'site') ||
+          group.title !== byId.get(group.id)?.title ||
+          managed.get(group.id) !== matchKey(current[0]?.url, 'site') ||
           group.color !== byId.get(group.id)?.color ||
           members.length === 0 ||
           members.some(

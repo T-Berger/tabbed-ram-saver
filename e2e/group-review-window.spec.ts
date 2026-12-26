@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { groupThenSleep, openTab, test } from './fixtures'
+import { drainWorker, groupThenSleep, groupedTimers, openTab, test } from './fixtures'
 
 test('review opens separately, keeps the active page safe and makes no changes on preview', async ({
   extension: { popup },
@@ -73,3 +73,69 @@ test('a broken pair cannot reuse its one-time deadline after a quick rejoin', as
   await expect(review.getByRole('heading', { name: 'Timer finished' })).toBeVisible()
   expect(await popup.evaluate(() => chrome.tabs.query({ discarded: true }))).toHaveLength(0)
 })
+
+test('a regular timer stays separate without breaking the pair for its untimed sibling', async ({
+  extension: { popup },
+}) => {
+  const timed = await openTab(popup, 'https://mixed.test/timed')
+  const blocked = await openTab(popup, 'https://mixed.test/untimed')
+  await popup.evaluate((id) => chrome.tabs.update(id, { autoDiscardable: false }), blocked)
+  await groupThenSleep(popup)
+  await expect.poll(() => groupedTimers(popup)).toEqual([timed])
+  const timers = () => popup.evaluate(() => chrome.storage.session.get('idleSince'))
+  const before = await timers()
+  const review = await popup.context().newPage()
+  await review.clock.install()
+  await review.goto(new URL('existing-groups.html', popup.url()).href)
+  const count = review.getByText('Tabs in this timer').locator('..').locator('dd')
+  await expect(count).toHaveText('1')
+  await expect(review.getByText(/1 tab already has a separate timer/)).toBeVisible()
+  await review.getByRole('checkbox', { name: 'Include custom groups' }).check()
+  await expect(count).toHaveText('1')
+  await review.getByRole('button', { name: 'Start timer' }).click()
+  await expect(review.getByText(/may sleep sooner/)).toBeVisible()
+  await review.clock.fastForward(61_000)
+  await expect(review.getByRole('heading', { name: 'Timer finished' })).toBeVisible()
+  expect(await timers()).toEqual(before)
+  expect(
+    await popup.evaluate(async () =>
+      (await chrome.tabs.query({ discarded: true })).map((t) => t.url),
+    ),
+  ).toEqual(['https://mixed.test/untimed'])
+})
+
+for (const stage of ['preview', 'countdown'] as const) {
+  test(
+    'changing settings invalidates a one-time ' + stage + ' immediately',
+    async ({ extension: { popup } }) => {
+      const first = await openTab(popup, 'https://review.test/one')
+      const second = await openTab(popup, 'https://review.test/two')
+      await popup.evaluate(
+        async (ids) => {
+          for (const id of ids) await chrome.tabs.update(id, { autoDiscardable: false })
+        },
+        [first, second],
+      )
+      await groupThenSleep(popup)
+      await drainWorker(popup)
+      const review = await popup.context().newPage()
+      await review.clock.install()
+      await review.goto(new URL('existing-groups.html', popup.url()).href)
+      const start = review.getByRole('button', { name: 'Start timer' })
+      await expect(start).toBeEnabled()
+      if (stage === 'countdown') {
+        await start.click()
+        await expect(review.getByRole('timer')).toBeVisible()
+      }
+
+      await popup.getByLabel('Then sleep grouped tabs').selectOption('0')
+      await expect(review.getByText(/Tabbed settings changed/)).toBeVisible()
+      await expect(start).toHaveCount(0)
+      await expect(review.getByRole('timer')).toHaveCount(0)
+      await review.clock.fastForward(61_000)
+      expect(await popup.evaluate(() => chrome.tabs.query({ discarded: true }))).toHaveLength(0)
+      await review.getByRole('button', { name: 'Refresh' }).click()
+      await expect(review.getByText(/Turn on grouped sleep/)).toBeVisible()
+    },
+  )
+}

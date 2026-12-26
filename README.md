@@ -54,7 +54,7 @@ If you want to test on disposable pages, open a tab in a matching group created 
 
 ### Sleep tabs in existing groups once
 
-With grouped sleep enabled, choose **Sleep details → Review open groups across windows**. This opens a separate window so your current pages stay active. It counts eligible background tabs in normal windows. The initial selection covers groups named for a website with at least two matching pages, including groups from an earlier session. **Include custom groups** also covers groups you created or edited, mixed websites and groups containing one tab. Shared groups stay excluded.
+With grouped sleep enabled, choose **Sleep details → Review open groups across windows**. This opens a separate window so your current pages stay active. It counts eligible background tabs in normal windows. The initial selection covers groups named for a website with at least two matching pages, including older groups with full hostnames. Tabs with a running timer are counted separately and may sleep sooner. **Include custom groups** also covers groups you created or edited, mixed websites and groups containing one tab. Shared groups stay excluded.
 
 Save any drafts before choosing **Start timer**. The one-time timer uses the grouped delay and can unload pages where Chrome has auto-discard turned off. It leaves Chrome’s flags, group ownership and regular timers unchanged. Keep the review window open. Cancel with **Cancel timer** or close it. Changes to Tabbed settings stop further requests. Tabs you visit, move out of a group or navigate away from are skipped. The review holds the current tab details in memory and expires when you close the window. No tabs are reopened or moved. A sleeping page reloads when you return to it.
 
@@ -64,14 +64,18 @@ If Chrome still has auto-discard disabled for sleeping tabs, open **Sleep detail
 
 The exception covers only the sleeping tabs you reviewed. It leaves Chrome’s auto-discard flags and group ownership unchanged. New tabs, custom groups, manual sleep and all-sites sleep do not inherit it. Active, selected, audible and protected tabs stay awake. A tab loses approval if it changes website or leaves the group. Editing the group or changing the grouped timer also ends approval. Tabbed remembers approved tab, group and window IDs, the site and group color in session storage. When Chrome gives a tab a new ID during Tabbed’s own discard, approval follows that specific replacement.
 
-**After a restart** Tabbed restores repeat sleep for approved tabs in matching groups that Chrome reopens. It starts a fresh delay and skips groups it cannot reliably match. A restart can change tab IDs. Tabbed checks the group label, color and ordered pages using a salted fingerprint. The local recovery record contains that fingerprint, a random salt, the delay, numeric IDs and approved positions. It contains no raw page URLs. Selecting **Stop repeat sleep** removes the record. See the [privacy policy](PRIVACY.md).
+**After a restart** Tabbed restores repeat sleep for approved tabs in matching groups that Chrome reopens. It starts a fresh delay and skips groups it cannot reliably match. A restart can change tab IDs. Tabbed checks the group label, color and ordered pages using a salted fingerprint. Reloading or re-enabling Tabbed requires the original tab, window and group IDs. The local recovery record contains the fingerprint, a random salt, the delay, numeric IDs and approved positions. It contains no raw page URLs. Selecting **Stop repeat sleep** removes the record. See the [privacy policy](PRIVACY.md).
 
 ## Group tabs
 
 Choose **By website** or **By exact URL** below **Auto-group**. The manual button changes to **Group by site** or **Group by URL**. It groups existing matches in the current window even with Auto-group off.
 
+New groups have short labels such as **▶️ YouTube**, **🐙 GitHub** and **Example**. Tabbed removes a leading `www.` and common domain endings for display. It keeps matching on the full host and port even if two labels look alike. The symbols are local text. Tabbed never contacts an icon service.
+
+For older groups with repeat sleep enabled, open **Sleep details → Review open groups across windows** and choose **Shorten group names**. This updates only the approved groups that still have their full website name. It preserves their color, tabs and repeat settings. Manually renaming a group still cancels its approval.
+
 - **By website** matches the host and non-default port, so two pages on `docs.example.com` match each other. Subdomains stay separate.
-- **By exact URL** compares the complete browser URL, including its query and fragment. Groups are named after the host so the label does not expose a path or query.
+- **By exact URL** compares the complete browser URL, including its query and fragment. The short label never includes the path or query.
 - **Auto-group** starts off. Enable it to group matches as pages load. Selecting a grouped sleep delay also enables it. Each window is handled separately.
 - New groups need at least two matching tabs. The extension skips pinned, private, split-view and non-web tabs. It never pulls a tab out of an existing group. It can extend its own matching groups within the same browser session. It leaves groups you created, renamed, recolored or shared alone. After a browser or extension restart, it treats existing groups as yours.
 - If Chrome creates a group but Tabbed cannot save its details, the group stays in Chrome. The grouped sleep timer skips it. Manual sleep and all-sites sleep still follow their usual rules.

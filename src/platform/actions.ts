@@ -1,6 +1,7 @@
 export interface Request {
   action: 'sleep' | 'group'
   windowId: number
+  targets?: { id: number; url: string; lastAccessed: number }[]
 }
 
 export interface Result {

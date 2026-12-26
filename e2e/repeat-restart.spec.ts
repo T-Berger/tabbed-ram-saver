@@ -71,6 +71,8 @@ async function prepare(context: BrowserContext, host: string) {
   await review.goto(new URL('existing-groups.html', popup.url()).href)
   await review.getByRole('button', { name: 'Enable repeat sleep' }).click()
   await expect(review.getByText('Repeat sleep enabled for 2 tabs')).toBeVisible()
+  // IP literals and their ports must remain fully visible.
+  await expect(review.getByRole('button', { name: /Shorten/ })).toHaveCount(0)
   await review.close()
   return { popup, original }
 }
