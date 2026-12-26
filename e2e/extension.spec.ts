@@ -1095,6 +1095,19 @@ test('the real one-minute alarm sleeps a newly grouped pair and leaves an unrela
     ['https://clock.test/two', groupId],
   ])
   expect(Date.now() - start).toBeGreaterThanOrEqual(60_000)
+  await expect
+    .poll(() =>
+      popup.evaluate(async () => {
+        const [active] = await chrome.tabs.query({ currentWindow: true, active: true })
+        return chrome.action.getBadgeText({ tabId: active!.id })
+      }),
+    )
+    .toBe('2')
+  await popup.getByRole('button', { name: /View sleeping tabs/ }).click()
+  const list = popup.getByRole('dialog', { name: 'Sleeping tabs' })
+  await expect(list.getByRole('listitem')).toHaveCount(2)
+  await expect(list.getByRole('listitem').filter({ hasText: 'clock.test' })).toHaveCount(2)
+  await expect(list).not.toContainText('other.test')
 })
 
 test('a tab moved into a personal group during the destination lookup stays there', async ({

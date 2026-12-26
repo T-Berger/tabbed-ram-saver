@@ -30,7 +30,17 @@ The setting starts off. Only matching groups that Tabbed manages in this session
 
 **Auto-sleep** starts off on fresh installs. Turn it on and confirm the warning to use the 30-minute timer. Updating from 0.1.0 or 0.1.1 turns Auto-sleep off once because those versions did not record explicit consent separately. The update keeps the delay, grouping settings and protected sites. Choose a delay from 5 minutes to 4 hours in the popup. About once a minute, the worker checks eligible background tabs in all normal windows. Timing starts at the first check that finds a tab eligible and restarts on activation, navigation or reload. Each new page gets the full delay. Other tabs keep their own timers. Checks can run late, especially when the computer sleeps. Turning auto-sleep off clears the timers.
 
-**Sleep** shows the number of eligible tabs in this window. It skips the delay. Chrome unloads the pages and leaves their tabs in place. Select a tab to reload it. The **asleep** count includes any discarded tabs in the window, including those Chrome put to sleep on its own. Actual memory savings depend on the pages.
+**Sleep** shows the number of eligible tabs in this window. It skips the delay. Chrome unloads the pages and leaves their tabs in place. Select a tab to reload it. Actual memory savings depend on the pages.
+
+### See which tabs are asleep
+
+Pin Tabbed to see the number of sleeping tabs on its toolbar icon. The badge counts pages Chrome has unloaded in this window, including those Chrome put to sleep on its own. It clears when all tabs are awake. A running timer does not count as sleep.
+
+Open Tabbed and choose **View list** under the count. Search by page title or website. The tab number shows its position in the window so you can tell similar pages apart. Select **Wake** to switch to that tab and reload it. The list updates as tabs move, wake or close. Tabbed keeps the titles and search text in the popup only.
+
+| Light                                                                  | Dark                                                       |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------- |
+| ![Sleeping tabs with search and Wake controls](docs/sleeping-tabs.png) | ![Sleeping tabs in dark mode](docs/sleeping-tabs-dark.png) |
 
 **Save edits before sleeping tabs.** Reloading can lose unsaved work. Tabbed cannot inspect forms, calls or pending uploads. Use **Keep awake** for sites with drafts, meetings or other ongoing work. It suggests the current host and also accepts a web address. Check the preview before adding the site. Only the host and non-default port are saved from a URL. An explicit port on a bare hostname is kept. If an earlier version dropped a nonstandard port, add the full web address again and check the preview. Add subdomains separately. Changes to this list apply to upcoming sleep requests. A request Chrome has already started can still finish. These exceptions apply to Tabbed. Chrome and other extensions can still manage those tabs.
 
@@ -41,6 +51,20 @@ Tabbed skips active, selected, pinned, audible, split-view, private, loading, al
 Open [**Sleep details**](docs/sleep-details.png) for counts of running timers and reasons tabs were skipped. **Auto-discard disabled** means Chrome has marked a tab to stay loaded. Waiting longer won’t start its timer.
 
 If you want to test on disposable pages, open a tab in a matching group created by Tabbed this session. With grouped sleep enabled, **Sleep details → Allow once** starts a timer for just the otherwise eligible background tabs shown for that group. **Revoke exception** cancels it. The exception starts off, never changes Chrome’s settings and does not apply to manual sleep, all-sites sleep, new tabs or other groups. It expires on sleep, activation, navigation, reload, leaving the group, changing the timer or ending the session. All other protections still apply. Reloading a sleeping tab can erase unsaved edits.
+
+### Sleep tabs in existing groups once
+
+With grouped sleep enabled, choose **Sleep details → Review open groups across windows**. This opens a separate window so your current pages stay active. It counts eligible background tabs in normal windows. The initial selection covers groups named for a website with at least two matching pages, including groups from an earlier session. **Include custom groups** also covers groups you created or edited, mixed websites and groups containing one tab. Shared groups stay excluded.
+
+Save any drafts before choosing **Start timer**. The one-time timer uses the grouped delay and can unload pages where Chrome has auto-discard turned off. It leaves Chrome’s flags, group ownership and regular timers unchanged. Keep the review window open. Cancel with **Cancel timer** or close it. Changes to Tabbed settings stop further requests. Tabs you visit, move out of a group or navigate away from are skipped. The review holds the current tab details in memory and expires when you close the window. No tabs are reopened or moved. A sleeping page reloads when you return to it.
+
+### Repeat sleep after waking an older tab
+
+If Chrome still has auto-discard disabled for sleeping tabs, open **Sleep details → Review open groups across windows**. In website mode, **Review sleeping tabs** shows the affected tabs in matching website groups. Save edits before switching away. Choose **Enable repeat sleep** to start a fresh grouped delay every time one of those tabs wakes and becomes eligible in the background. You can close the review window. Choose **Stop repeat sleep** there to cancel this exception.
+
+The exception covers only the sleeping tabs you reviewed. It leaves Chrome’s auto-discard flags and group ownership unchanged. New tabs, custom groups, manual sleep and all-sites sleep do not inherit it. Active, selected, audible and protected tabs stay awake. A tab loses approval if it changes website or leaves the group. Editing the group or changing the grouped timer also ends approval. Tabbed remembers approved tab, group and window IDs, the site and group color in session storage. When Chrome gives a tab a new ID during Tabbed’s own discard, approval follows that specific replacement.
+
+**After a restart** Tabbed restores repeat sleep for approved tabs in matching groups that Chrome reopens. It starts a fresh delay and skips groups it cannot reliably match. A restart can change tab IDs. Tabbed checks the group label, color and ordered pages using a salted fingerprint. The local recovery record contains that fingerprint, a random salt, the delay, numeric IDs and approved positions. It contains no raw page URLs. Selecting **Stop repeat sleep** removes the record. See the [privacy policy](PRIVACY.md).
 
 ## Group tabs
 
@@ -62,7 +86,7 @@ For **Allow once**, Tabbed keeps a random value and a hash of that value, the ta
 
 | Permission  | Purpose                                                                                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tabs`      | Read tab URLs and states, match pages and discard eligible tabs.                                                                                                           |
+| `tabs`      | Read tab titles, URLs and states, match pages, discard eligible tabs, count sleeping tabs and activate a tab you choose.                                                   |
 | `tabGroups` | Inspect group membership and labels, then name and color new groups.                                                                                                       |
 | `alarms`    | Schedule inactivity checks for the selected sleep mode.                                                                                                                    |
 | `storage`   | Keep settings and protected hosts on this device. Session storage holds tab and group IDs, idle times, group labels and colors, one-time exceptions and group warning IDs. |

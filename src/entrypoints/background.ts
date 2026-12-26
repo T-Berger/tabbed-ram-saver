@@ -1,8 +1,16 @@
 import { defineBackground } from 'wxt/utils/define-background'
+import { registerBadge } from '../badge'
 import { forgetGroup, groupTabs, checkGroupUpdate } from '../groups'
 import type { Request, Result } from '../platform/actions'
 import { preferences } from '../platform/storage'
 import { groupWarnings, type WarningRequest } from '../platform/groupWarnings'
+import {
+  changeRepeat,
+  checkRepeatGroup,
+  restoreRepeat,
+  refreshRecovery,
+  type RepeatRequest,
+} from '../platform/repeatSleep'
 import {
   exceptionKey,
   exceptionPrefix,
@@ -22,6 +30,8 @@ import {
 } from '../sleep'
 
 export default defineBackground(() => {
+  registerBadge()
+
   // A burst of page loads and a popup click must not create competing groups.
   let pending = Promise.resolve()
   function enqueue<T>(work: () => Promise<T>) {
@@ -94,6 +104,14 @@ export default defineBackground(() => {
     })
   }
 
+  // Register at script evaluation time so Chrome starts us when it restores
+  // a session, even before a tab event or the first periodic alarm.
+  chrome.runtime.onStartup.addListener(refreshTimers)
+  const startupRevision = timerRevision
+  void enqueue(async () => {
+    if (await restoreRepeat(() => timerRevision !== startupRevision)) refreshTimers()
+  })
+
   chrome.storage.local.onChanged.addListener((events) => {
     if (events[resetKey]?.newValue === true) {
       timerRevision++
@@ -137,22 +155,38 @@ export default defineBackground(() => {
     })
   })
 
-  chrome.alarms.onAlarm.addListener(({ name }) => {
-    if (name !== sleepAlarm) return
+  let followUp: ReturnType<typeof setTimeout> | undefined
+  function checkSleep() {
+    clearTimeout(followUp)
     if (changes.revoked.size || changes.pages.size || changes.members.size) refreshTimers()
     const revision = timerRevision
     void enqueue(async () => {
       await recoverSleepSession()
       const settings = await preferences.getValue()
       if ((settings.autoSleep || settings.groupSleepMinutes) && revision === timerRevision) {
-        await sleepTabs(
+        const { nextCheckAt } = await sleepTabs(
           settings,
           () => (revision === timerRevision ? watchedHosts : null),
           undefined,
           changes,
         )
+        // A second tab can be due just after the first. Keep the durable
+        // Chrome alarm as a fallback if the worker shuts down before then.
+        // Re-run all checks on fresh state, never retain a discard target.
+        if (nextCheckAt !== undefined && revision === timerRevision) {
+          clearTimeout(followUp)
+          followUp = setTimeout(
+            () => {
+              if (revision === timerRevision) checkSleep()
+            },
+            Math.max(0, nextCheckAt - Date.now()) + 100,
+          )
+        }
       }
     })
+  }
+  chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (name === sleepAlarm) checkSleep()
   })
 
   // When many pages load at once, collapse waiting updates into one scan per window.
@@ -199,6 +233,7 @@ export default defineBackground(() => {
       if (change.groupId >= 0) changes.groups.add(change.groupId)
       membershipChanged(id)
     } else if (tab.groupId >= 0) {
+      if (change.autoDiscardable !== undefined) changes.members.add(id)
       // Remember brief mismatches even if a page returns before the scan.
       // Paths and fragments on the same host do not split a website group.
       if (change.url) {
@@ -226,6 +261,9 @@ export default defineBackground(() => {
     refreshTimers()
   })
   chrome.tabs.onHighlighted.addListener(refreshTimers)
+  chrome.tabs.onMoved.addListener(() => {
+    void enqueue(refreshRecovery)
+  })
   chrome.tabs.onDetached.addListener(membershipChanged)
   chrome.tabs.onRemoved.addListener(membershipChanged)
   chrome.tabs.onReplaced.addListener((_added, removed) => {
@@ -237,9 +275,19 @@ export default defineBackground(() => {
     changes.groups.add(group.id)
     // Chrome emits a blank group update before our naming request. Read
     // ownership at event time, before the queued writes can claim this ID.
-    const changed = checkGroupUpdate(group)
+    const changed = checkGroupUpdate(group).then(
+      (edited) => ({ edited }),
+      () => null,
+    )
     void enqueue(async () => {
-      if (await changed) await forgetGroup(group.id)
+      try {
+        const status = await changed
+        if (!status) throw new Error('Group ownership unavailable')
+        if (status.edited) await forgetGroup(group.id)
+        await checkRepeatGroup(group)
+      } catch {
+        await requireSleepReset()
+      }
     })
     refreshTimers()
   })
@@ -253,8 +301,28 @@ export default defineBackground(() => {
   })
 
   chrome.runtime.onMessage.addListener(
-    (message: Request | WarningRequest, sender, reply: (r: Result | number[] | null) => void) => {
+    (
+      message: Request | WarningRequest | RepeatRequest | { action: 'repeatReady' },
+      sender,
+      reply: (r: Result | number[] | number | null) => void,
+    ) => {
       if (sender.id !== chrome.runtime.id) return false
+      if (message?.action === 'repeatReady') {
+        enqueue(async () => 1).then(reply, () => reply(null))
+        return true
+      }
+      if (message?.action === 'enableRepeat' || message?.action === 'stopRepeat') {
+        if (sender.url !== chrome.runtime.getURL('existing-groups.html')) return false
+        if (message.action === 'stopRepeat') timerRevision++
+        const revision = timerRevision
+        enqueue(async () => {
+          await recoverSleepSession()
+          const count = await changeRepeat(message, () => revision !== timerRevision)
+          refreshTimers()
+          return count
+        }).then(reply, () => reply(null))
+        return true
+      }
       if (message?.action === 'groupWarnings') {
         const { dismiss } = message
         if (dismiss !== undefined && (!Array.isArray(dismiss) || !dismiss.every(Number.isInteger)))

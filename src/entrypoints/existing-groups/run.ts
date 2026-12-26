@@ -1,0 +1,169 @@
+import { existingGroupPlan, type ExistingScope } from '@/existingGroupPlan'
+import { preferences } from '@/platform/storage'
+import { matchKey, sleepBlocker } from '@/policy'
+
+// This review lives only in its own extension window. Closing the window cancels
+// the run. Never give ownership of a user's groups to the automatic grouper.
+export async function reviewGroups(signal: AbortSignal) {
+  const interrupted = new Set<number>()
+  const edited = new Set<number>()
+  const membership = new Map<number, number>()
+  const sites = new Map<number, string | undefined>()
+  let settingsChanged = false
+  function interrupt(id: number) {
+    interrupted.add(id)
+  }
+  function activated({ tabId }: chrome.tabs.OnActivatedInfo) {
+    interrupt(tabId)
+  }
+  function highlighted({ tabIds }: chrome.tabs.OnHighlightedInfo) {
+    tabIds.forEach(interrupt)
+  }
+  // A pair that breaks and reforms must not keep the original deadline.
+  function departed(id: number) {
+    interrupt(id)
+    const previous = membership.get(id)
+    if (previous !== undefined) edited.add(previous)
+  }
+  function joined({ groupId }: { groupId?: number }) {
+    if (groupId !== undefined && groupId >= 0) edited.add(groupId)
+  }
+  function replaced(added: number, removed: number) {
+    // Discard can replace a tab without breaking the group. Never transfer
+    // permission, but keep watching its replacement on behalf of siblings.
+    interrupt(removed)
+    const group = membership.get(removed)
+    if (group !== undefined) membership.set(added, group)
+  }
+  function updated(id: number, change: chrome.tabs.OnUpdatedInfo) {
+    joined(change)
+    if (
+      change.groupId !== undefined ||
+      change.pinned !== undefined ||
+      change.splitViewId !== undefined ||
+      (change.url !== undefined && matchKey(change.url, 'site') !== sites.get(id))
+    )
+      departed(id)
+    if (
+      change.url !== undefined ||
+      change.status === 'loading' ||
+      change.groupId !== undefined ||
+      change.autoDiscardable !== undefined ||
+      change.pinned !== undefined ||
+      change.audible !== undefined ||
+      change.splitViewId !== undefined ||
+      change.discarded !== undefined
+    )
+      interrupt(id)
+  }
+  function groupUpdated(group: chrome.tabGroups.TabGroup) {
+    edited.add(group.id)
+  }
+  const unwatch = preferences.watch(() => {
+    settingsChanged = true
+  })
+  chrome.tabs.onActivated.addListener(activated)
+  chrome.tabs.onHighlighted.addListener(highlighted)
+  chrome.tabs.onUpdated.addListener(updated)
+  chrome.tabs.onDetached.addListener(departed)
+  chrome.tabs.onRemoved.addListener(departed)
+  chrome.tabs.onCreated.addListener(joined)
+  chrome.tabs.onReplaced.addListener(replaced)
+  chrome.tabGroups.onUpdated.addListener(groupUpdated)
+  chrome.tabGroups.onRemoved.addListener(groupUpdated)
+  signal.addEventListener(
+    'abort',
+    () => {
+      unwatch()
+      chrome.tabs.onActivated.removeListener(activated)
+      chrome.tabs.onHighlighted.removeListener(highlighted)
+      chrome.tabs.onUpdated.removeListener(updated)
+      chrome.tabs.onDetached.removeListener(departed)
+      chrome.tabs.onRemoved.removeListener(departed)
+      chrome.tabs.onCreated.removeListener(joined)
+      chrome.tabs.onReplaced.removeListener(replaced)
+      chrome.tabGroups.onUpdated.removeListener(groupUpdated)
+      chrome.tabGroups.onRemoved.removeListener(groupUpdated)
+    },
+    { once: true },
+  )
+
+  const [settings, tabs, groups] = await Promise.all([
+    preferences.getValue(),
+    chrome.tabs.query({ windowType: 'normal' }),
+    chrome.tabGroups.query({}),
+  ])
+  const members = tabs.filter((t) => t.groupId >= 0 && !t.incognito)
+  for (const tab of members) {
+    if (tab.id === undefined) continue
+    membership.set(tab.id, tab.groupId)
+    sites.set(tab.id, matchKey(tab.url, 'site'))
+    if (interrupted.has(tab.id)) edited.add(tab.groupId)
+  }
+  const { groupSleepMinutes: minutes, protectedHosts } = settings
+  const site = existingGroupPlan(members, groups, protectedHosts, 'site')
+  const all = existingGroupPlan(members, groups, protectedHosts, 'all')
+  const originals = new Map(groups.map((g) => [g.id, g]))
+
+  async function run(scope: ExistingScope, deadline: number) {
+    const targets = scope === 'all' ? all : site
+    let asleep = 0
+    let failed = 0
+    // Each tab must have stayed eligible for the entire countdown. The review
+    // never expands to include new tabs, new pages or newly unprotected tabs.
+    for (const tab of targets) {
+      if (!minutes || settingsChanged || signal.aborted || Date.now() < deadline) break
+      const id = tab.id!
+      if (interrupted.has(id) || edited.has(tab.groupId)) continue
+      try {
+        const [latest, group, currentMembers] = await Promise.all([
+          preferences.getValue(),
+          chrome.tabGroups.get(tab.groupId),
+          chrome.tabs.query({ groupId: tab.groupId, windowId: tab.windowId }),
+        ])
+        if (latest.groupSleepMinutes !== minutes || latest.mode !== settings.mode) break
+        const original = originals.get(tab.groupId)
+        if (
+          !original ||
+          original.title !== group.title ||
+          original.color !== group.color ||
+          !existingGroupPlan(currentMembers, [group], latest.protectedHosts, scope).some(
+            (t) => t.id === id,
+          )
+        )
+          continue
+        const current = await chrome.tabs.get(id)
+        const reason = sleepBlocker(current, latest.protectedHosts)
+        if (
+          signal.aborted ||
+          settingsChanged ||
+          interrupted.has(id) ||
+          edited.has(tab.groupId) ||
+          current.windowId !== tab.windowId ||
+          current.groupId !== tab.groupId ||
+          current.url !== tab.url ||
+          current.lastAccessed !== tab.lastAccessed ||
+          current.autoDiscardable !== tab.autoDiscardable ||
+          (reason && reason !== 'Auto-discard disabled')
+        )
+          continue
+        const result = await chrome.tabs.discard(id)
+        if (result?.discarded) asleep++
+        else failed++
+      } catch {
+        failed++
+      }
+    }
+    return { asleep, failed, skipped: targets.length - asleep - failed }
+  }
+  return {
+    minutes,
+    site,
+    all,
+    run,
+    grouped: members.length,
+    alreadyAsleep: members.filter((t) => t.discarded).length,
+  }
+}
+
+export type Review = Awaited<ReturnType<typeof reviewGroups>>

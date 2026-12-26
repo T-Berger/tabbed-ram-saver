@@ -9,12 +9,14 @@ import {
   revokeExceptions,
 } from '@/platform/sleepExceptions'
 import type { Settings } from '@/platform/storage'
+import { repeatKey } from '@/platform/repeatSleep'
 import { sleepBlocker, type IdleTimes } from '@/policy'
 import { Button } from './ui/button'
 
 interface Timers {
   idleSince?: IdleTimes
   idleGroups?: Record<number, number>
+  repeatSleepTabs?: Record<number, { group: number }>
 }
 
 function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
@@ -29,7 +31,7 @@ function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
       const current = ++revision
       try {
         const [timers, allowed] = await Promise.all([
-          chrome.storage.session.get<Timers>(['idleSince', 'idleGroups']),
+          chrome.storage.session.get<Timers>(['idleSince', 'idleGroups', repeatKey]),
           readExceptions(tabs),
         ])
         if (revision === current) setSnapshot({ timers, allowed })
@@ -41,6 +43,7 @@ function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
       if (
         changes.idleSince ||
         changes.idleGroups ||
+        changes[repeatKey] ||
         Object.keys(changes).some((key) => key.startsWith(exceptionPrefix))
       )
         void refresh()
@@ -57,6 +60,7 @@ function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
 
 export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; settings: Settings }) {
   const [error, setError] = useState(false)
+  const [reviewError, setReviewError] = useState(false)
   const [saving, setSaving] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const warning = useGroupWarnings(tabs)
@@ -67,16 +71,19 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
   let running = 0
   const blocked: chrome.tabs.Tab[] = []
   const allowed: number[] = []
+  const repeating = new Set<number>()
   for (const tab of tabs) {
     const { id, groupId } = tab
     const matched =
       id !== undefined && groupId >= 0 && snapshot?.timers.idleGroups?.[id] === groupId
+    const repeat = matched && snapshot?.timers.repeatSleepTabs?.[id]?.group === groupId
+    if (repeat) repeating.add(id)
     let reason: string | undefined = sleepBlocker(
       tab,
       settings.protectedHosts,
-      matched ? snapshot?.allowed : undefined,
+      repeat ? repeating : matched ? snapshot?.allowed : undefined,
     )
-    if (matched && active?.groupId === groupId) {
+    if (matched && !repeat && active?.groupId === groupId) {
       if (snapshot?.allowed.has(id)) allowed.push(id)
       else if (reason === 'Auto-discard disabled') blocked.push(tab)
     }
@@ -106,6 +113,22 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
       setError(true)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function reviewOpenGroups() {
+    setReviewError(false)
+    try {
+      // A separate window keeps the current tab active in each existing window.
+      await chrome.windows.create({
+        url: chrome.runtime.getURL('existing-groups.html'),
+        type: 'popup',
+        width: 470,
+        height: 760,
+      })
+      dialog.current?.close()
+    } catch {
+      setReviewError(true)
     }
   }
 
@@ -200,6 +223,18 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
           )
         )}
         {error && <p role="alert">Could not update this group. Reopen Tabbed and try again.</p>}
+        {repeating.size > 0 && (
+          <p>
+            Repeat sleep is on for {repeating.size} {repeating.size === 1 ? 'tab' : 'tabs'} in this
+            window.
+          </p>
+        )}
+        {grouped && (
+          <button type="button" className="protect" onClick={reviewOpenGroups}>
+            Review open groups across windows
+          </button>
+        )}
+        {reviewError && <p role="alert">Could not open the review window. Try again.</p>}
         <div className="actions">
           <Button variant="secondary" onClick={() => dialog.current?.close()}>
             Done

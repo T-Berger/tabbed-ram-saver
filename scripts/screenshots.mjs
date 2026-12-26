@@ -14,9 +14,17 @@ const context = await chromium.launchPersistentContext('', {
 })
 try {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
-  await context.route(/^https?:/, (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<title>Example</title>' }),
-  )
+  const examples = new Map([
+    ['https://guide.test/trains', 'Night trains across Europe'],
+    ['https://recipes.test/lemon', 'Lemon and ricotta pasta'],
+    ['https://guide.test/lisbon', 'A weekend in Lisbon'],
+    ['https://library.test/books', 'Reading list'],
+    ['https://studio.test/sketches', 'Sketchbook gallery'],
+  ])
+  await context.route(/^https?:/, (route) => {
+    const title = examples.get(route.request().url()) ?? 'Example'
+    return route.fulfill({ contentType: 'text/html', body: '<title>' + title + '</title>' })
+  })
   const popup = context.pages()[0]
   await popup.goto('chrome-extension://' + new URL(worker.url()).host + '/popup.html')
   const main = popup.getByRole('main')
@@ -30,8 +38,13 @@ try {
   }
   await expect(popup.getByText('1 tab in this window')).toBeVisible()
   await capture('empty')
+  for (const url of examples.keys()) {
+    const page = await context.newPage()
+    await page.goto(url)
+  }
+  await popup.bringToFront()
   await popup.evaluate(async () => {
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 4; i++) {
       await chrome.tabs.create({ active: false, pinned: i === 0, url: 'https://example.test/' + i })
     }
   })
@@ -45,12 +58,19 @@ try {
     for (const tab of tabs.slice(0, 5)) await chrome.tabs.discard(tab.id)
   })
   await expect(popup.getByRole('button', { name: 'Sleep 3 tabs' })).toBeEnabled()
+  await popup.getByRole('button', { name: /View sleeping tabs/ }).click()
+  await expect(popup.getByRole('listitem')).toHaveCount(5)
+  await capture('sleeping-tabs')
+  await popup.emulateMedia({ colorScheme: 'dark' })
+  await capture('sleeping-tabs-dark')
+  await popup.keyboard.press('Escape')
+  await popup.emulateMedia({ colorScheme: 'light' })
   await popup.getByLabel('Then sleep grouped tabs').selectOption('1')
   await capture('group-sleep-prompt')
   await popup.getByRole('button', { name: 'Group then sleep', exact: true }).click()
   await expect
     .poll(() => popup.evaluate(async () => (await chrome.tabGroups.query({})).length))
-    .toBe(1)
+    .toBe(2)
   await popup.reload()
   await expect(popup.getByLabel('Then sleep grouped tabs')).toHaveValue('1')
   await expect(popup.getByRole('button', { name: 'Sleep 3 tabs' })).toBeEnabled()

@@ -15,6 +15,7 @@ function file(name) {
 }
 
 const manifest = JSON.parse(strFromU8(file('manifest.json')))
+file('existing-groups.html')
 assert.equal(manifest.manifest_version, 3)
 assert.equal(manifest.version, pkg.version)
 const modules = new Set(

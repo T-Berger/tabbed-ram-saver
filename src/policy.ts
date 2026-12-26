@@ -42,6 +42,7 @@ export function sleepBlocker(
   protectedHosts: readonly string[],
   exceptions?: ReadonlySet<number>,
 ) {
+  if (tab.incognito) return 'Private or unavailable'
   if (tab.discarded) return 'Already asleep'
   if (tab.active || tab.highlighted) return 'Active or selected'
   const reason = webBlocker(tab)

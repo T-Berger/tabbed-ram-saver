@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { KeepAwake } from '@/components/KeepAwake'
 import { SleepPrompt } from '@/components/SleepPrompt'
 import { SleepStatus } from '@/components/SleepStatus'
+import { SleepingTabs } from '@/components/SleepingTabs'
 import { preferences, delays, groupDelays, type Settings } from '@/platform/storage'
 import { type Request, runAction } from '@/platform/actions'
 import { canSleep, matchKey } from '@/policy'
@@ -59,13 +60,19 @@ export function App() {
 
   useEffect(() => {
     let timer: number
+    let revision = 0
     const refresh = () => {
+      const request = ++revision
       clearTimeout(timer)
       timer = window.setTimeout(() => {
         chrome.tabs
           .query({ currentWindow: true, windowType: 'normal' })
-          .then(setTabs)
-          .catch(() => setError('Could not read the tabs in this window.'))
+          .then((current) => {
+            if (request === revision) setTabs(current)
+          })
+          .catch(() => {
+            if (request === revision) setError('Could not read the tabs in this window.')
+          })
       }, 50)
     }
     refresh()
@@ -75,12 +82,15 @@ export function App() {
     chrome.tabs.onActivated.addListener(refresh)
     chrome.tabs.onAttached.addListener(refresh)
     chrome.tabs.onDetached.addListener(refresh)
+    chrome.tabs.onReplaced.addListener(refresh)
+    chrome.tabs.onMoved.addListener(refresh)
     preferences
       .getValue()
       .then(setSettings)
       .catch(() => setError('Could not load preferences. Reopen Tabbed to try again.'))
     const unwatch = preferences.watch(setSettings)
     return () => {
+      revision++
       clearTimeout(timer)
       unwatch()
       chrome.tabs.onUpdated.removeListener(refresh)
@@ -89,6 +99,8 @@ export function App() {
       chrome.tabs.onActivated.removeListener(refresh)
       chrome.tabs.onAttached.removeListener(refresh)
       chrome.tabs.onDetached.removeListener(refresh)
+      chrome.tabs.onReplaced.removeListener(refresh)
+      chrome.tabs.onMoved.removeListener(refresh)
     }
   }, [])
 
@@ -101,7 +113,7 @@ export function App() {
   const { autoSleep, autoGroup, mode, minutes, protectedHosts, groupSleepMinutes } = settings
   const title = chrome.runtime.getManifest().name
   const [name, descriptor] = title.split(' – ')
-  const sleeping = tabs.filter((t) => t.discarded).length
+  const sleeping = tabs.filter((t) => t.discarded && !t.incognito)
   const eligible = tabs.filter((t) => canSleep(t, protectedHosts)).length
   const host = matchKey(tabs.find((t) => t.active && !t.incognito)?.url, 'site')
   const windowId = tabs[0]?.windowId
@@ -178,10 +190,7 @@ export function App() {
           <img src={mark} width="22" height="22" alt="" />
           {name} <span>{descriptor}</span>
         </h1>
-        <div className={sleeping >= 100 ? 'stat compact' : 'stat'}>
-          <strong>{sleeping}</strong> {sleeping < 1000 && (sleeping === 1 ? 'tab' : 'tabs')} asleep
-        </div>
-        <div className="total">{countTabs(tabs.length)} in this window</div>
+        <SleepingTabs tabs={sleeping} total={countTabs(tabs.length)} />
       </header>
       <section>
         {error && <p role="alert">{error}</p>}

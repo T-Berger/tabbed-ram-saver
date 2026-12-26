@@ -1,0 +1,210 @@
+import { useEffect, useRef, useState } from 'react'
+import { Hourglass, Layers, ShieldCheck } from 'lucide-react'
+import mark from '@/assets/mark.svg'
+import { Button } from '@/components/ui/button'
+import { renderPage } from '@/lib/render'
+import { reviewGroups, type Review } from './run'
+import { RepeatSleep } from './RepeatSleep'
+import './review.css'
+
+type Result = Awaited<ReturnType<Review['run']>>
+
+function ReviewGroups() {
+  const [review, setReview] = useState<Review>()
+  const [custom, setCustom] = useState(false)
+  const [error, setError] = useState(false)
+  const [remaining, setRemaining] = useState<number>()
+  const [result, setResult] = useState<Result | 'canceled'>()
+  const controller = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const current = new AbortController()
+    controller.current = current
+    const cancel = () => current.abort()
+    window.addEventListener('pagehide', cancel)
+    reviewGroups(current.signal).then(
+      (value) => {
+        if (!current.signal.aborted) setReview(value)
+      },
+      () => {
+        if (!current.signal.aborted) setError(true)
+        cancel()
+      },
+    )
+    return () => {
+      window.removeEventListener('pagehide', cancel)
+      cancel()
+    }
+  }, [])
+
+  const scope = custom ? 'all' : 'site'
+  const targets = review?.[scope] ?? []
+  const blocked = targets.filter((t) => t.autoDiscardable === false).length
+  const groupCount = new Set(targets.map((t) => t.groupId)).size
+  function start() {
+    const current = controller.current
+    if (
+      !review?.minutes ||
+      !current ||
+      current.signal.aborted ||
+      !targets.length ||
+      remaining !== undefined
+    )
+      return
+    const deadline = Date.now() + review.minutes * 60_000
+    const tick = () => {
+      if (current.signal.aborted) return
+      const left = Math.max(0, deadline - Date.now())
+      setRemaining(Math.ceil(left / 1000))
+      if (left > 0) {
+        window.setTimeout(tick, Math.min(1000, left))
+        return
+      }
+      review
+        .run(scope, deadline)
+        .then(
+          (value) => {
+            if (!current.signal.aborted) setResult(value)
+          },
+          () => setError(true),
+        )
+        .finally(() => current.abort())
+    }
+    tick()
+  }
+  function cancel() {
+    controller.current?.abort()
+    setResult('canceled')
+  }
+  return (
+    <main className="review">
+      <header>
+        <h1>
+          <img src={mark} width="22" height="22" alt="" />
+          Tabbed <span>RAM Saver</span>
+        </h1>
+        <div className="review-title">
+          <Layers size={21} aria-hidden="true" />
+          Open groups
+        </div>
+        <div className="total">Sleep timers across Chrome windows</div>
+      </header>
+      <section>
+        {error ? (
+          <p role="alert">Could not check the tabs. Close this window and try again.</p>
+        ) : !review ? (
+          <p role="status">Checking open groups…</p>
+        ) : result ? (
+          <>
+            <h2>{result === 'canceled' ? 'Timer canceled' : 'Timer finished'}</h2>
+            {result !== 'canceled' && (
+              <dl>
+                <div>
+                  <dt>Put to sleep</dt>
+                  <dd>{result.asleep}</dd>
+                </div>
+                <div>
+                  <dt>Skipped</dt>
+                  <dd>{result.skipped}</dd>
+                </div>
+                <div>
+                  <dt>Could not sleep</dt>
+                  <dd>{result.failed}</dd>
+                </div>
+              </dl>
+            )}
+            <p>Chrome settings and your regular timers are unchanged.</p>
+            <div className="actions">
+              <Button onClick={() => window.close()}>Done</Button>
+            </div>
+          </>
+        ) : remaining !== undefined ? (
+          <>
+            <h2>
+              <Hourglass size={18} aria-hidden="true" />{' '}
+              {remaining ? 'Timer running' : 'Checking tabs…'}
+            </h2>
+            <strong className="countdown" role="timer">
+              {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}
+            </strong>
+            <p>
+              Keep this window open. Visiting a tab cancels its one-time sleep. Changing Tabbed
+              settings stops the remaining requests.
+            </p>
+            <div className="actions">
+              <Button variant="secondary" onClick={cancel} disabled={!remaining}>
+                Cancel timer
+              </Button>
+            </div>
+          </>
+        ) : !review.minutes ? (
+          <p>Turn on grouped sleep in Tabbed before starting a one-time timer.</p>
+        ) : (
+          <>
+            <RepeatSleep minutes={review.minutes} />
+            <h2>Review background tabs</h2>
+            <p>
+              Start a fresh{' '}
+              {review.minutes === 1 ? 'one-minute timer' : review.minutes + '-minute timer'} for the
+              tabs below. This includes older groups named for a website with at least two matching
+              pages.
+            </p>
+            <label>
+              <input
+                type="checkbox"
+                checked={custom}
+                onChange={(e) => setCustom(e.target.checked)}
+              />
+              Include custom groups
+            </label>
+            <p>
+              {custom
+                ? 'Includes mixed websites and single-tab groups, even if you created or edited them.'
+                : 'Groups with custom names or mixed websites stay untouched.'}
+            </p>
+            <dl>
+              <div>
+                <dt>Grouped tabs in all windows</dt>
+                <dd>{review.grouped}</dd>
+              </div>
+              <div>
+                <dt>Already asleep</dt>
+                <dd>{review.alreadyAsleep}</dd>
+              </div>
+              <div>
+                <dt>Groups in this timer</dt>
+                <dd>{groupCount}</dd>
+              </div>
+              <div>
+                <dt>Tabs in this timer</dt>
+                <dd>{targets.length}</dd>
+              </div>
+              <div>
+                <dt>Of these, auto-discard is off</dt>
+                <dd>{blocked}</dd>
+              </div>
+            </dl>
+            <p className="review-protection">
+              <ShieldCheck size={18} aria-hidden="true" />
+              Active, selected, pinned, audible, shared and Keep awake tabs stay protected.
+            </p>
+            <p className="review-warning">
+              Save edits first. Sleeping pages reload on return and can lose unsaved work.{' '}
+              {blocked > 0 && 'This allows sleep once even where Chrome has auto-discard off. '}Keep
+              this window open until the timer ends.
+            </p>
+            <div className="actions">
+              <Button variant="secondary" onClick={() => window.location.reload()}>
+                Refresh
+              </Button>
+              <Button disabled={!targets.length} onClick={start}>
+                Start timer
+              </Button>
+            </div>
+          </>
+        )}
+      </section>
+    </main>
+  )
+}
+renderPage('Open groups · Tabbed – RAM Saver', <ReviewGroups />)

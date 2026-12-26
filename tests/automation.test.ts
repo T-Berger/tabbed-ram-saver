@@ -91,6 +91,7 @@ describe('grouped sleep exceptions', () => {
     [{ audible: true }, 'Playing audio'],
     [{ discarded: true }, 'Already asleep'],
     [{ incognito: true }, 'Private or unavailable'],
+    [{ incognito: true, discarded: true }, 'Private or unavailable'],
     [{ status: 'loading' }, 'Loading'],
     [{ pendingUrl: 'https://example.com/next' }, 'Loading'],
     [{ splitViewId: 0 }, 'Split view'],

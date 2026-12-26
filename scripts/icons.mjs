@@ -11,6 +11,10 @@ try {
   )
   for (const size of [16, 32, 48, 128]) {
     await page.setViewportSize({ width: size, height: size })
+    if (size === 128) {
+      // The Web Store's square artwork occupies 96px with a 16px clear margin.
+      await page.addStyleTag({ content: 'svg{width:96px;height:96px;margin:16px}' })
+    }
     await page.screenshot({ path: 'public/icon/' + size + '.png', omitBackground: true })
   }
 } finally {
