@@ -1333,3 +1333,127 @@ test('collapsing a matching group during the destination lookup preserves groupi
     collapsed: true,
   })
 })
+
+for (const trigger of ['on enable', 'on page load'] as const) {
+  test(
+    'automatic grouping ' + trigger + ' reports unsaved details only in the affected window',
+    async ({ extension: { popup, worker } }) => {
+      if (trigger === 'on page load') {
+        await groupThenSleep(popup)
+        // Let the initial scan finish before opening any candidate tabs.
+        await expect
+          .poll(() => popup.evaluate(() => chrome.storage.session.get('idleGroups')))
+          .toEqual({ idleGroups: {} })
+      }
+
+      await worker.evaluate((trigger) => {
+        if (trigger === 'on enable') {
+          const session = chrome.storage.session
+          const write = session.set.bind(session)
+          session.set = (async (items: Record<string, unknown>) => {
+            if (Object.keys(items).some((key) => key.startsWith('tabbed-ram-saver-group-')))
+              throw new Error('Simulated group metadata failure')
+            return write(items)
+          }) as typeof session.set
+        } else {
+          chrome.tabGroups.update = async () => {
+            throw new Error('Simulated group update failure')
+          }
+        }
+      }, trigger)
+      const first = await openTab(popup, 'https://warning.test/first')
+      const second = await openTab(popup, 'https://warning.test/second')
+      if (trigger === 'on enable') await groupThenSleep(popup)
+      await expect.poll(() => groupOf(popup, first)).toBeGreaterThanOrEqual(0)
+      expect(await groupOf(popup, second)).toBe(await groupOf(popup, first))
+
+      const warning = 'Could not save group details for 2 tabs.'
+      const details = popup.getByRole('button', { name: 'Sleep details' })
+      const dialog = popup.getByRole('dialog')
+      await details.click()
+      await expect(dialog).toContainText(warning)
+      await expect(dialog).toContainText('The grouped sleep timer skips these tabs.')
+
+      const otherPage = popup.context().waitForEvent('page')
+      await popup.evaluate(() =>
+        chrome.windows.create({ focused: false, url: chrome.runtime.getURL('popup.html') }),
+      )
+      const other = await otherPage
+      await expect(other.getByText('1 tab in this window')).toBeVisible()
+      await other.getByRole('button', { name: 'Sleep details' }).click()
+      await expect(other.getByRole('dialog')).toBeVisible()
+      await expect(other.getByRole('dialog')).not.toContainText(warning)
+      await other.close()
+
+      await popup.reload()
+      await details.click()
+      await expect(dialog).toContainText(warning)
+      expect(await groupedTimers(popup)).toEqual([])
+      await checkAt(popup, worker, Date.now() + 65_000)
+      expect(await groupedTimers(popup)).toEqual([])
+      expect(await popup.evaluate(() => chrome.tabs.query({ discarded: true }))).toEqual([])
+
+      if (trigger === 'on enable') {
+        // If a dismissal cannot be saved the popup must offer a retry.
+        await worker.evaluate(() => {
+          const session = chrome.storage.session
+          const remove = session.remove.bind(session)
+          session.remove = (async (keys: string | string[]) => {
+            if (
+              Array.isArray(keys) &&
+              keys.some((key) => key.startsWith('automaticGroupWarning-'))
+            ) {
+              session.remove = remove
+              throw new Error('Simulated dismissal failure')
+            }
+            return remove(keys)
+          }) as typeof session.remove
+        })
+        await dialog.getByRole('button', { name: 'Dismiss warning' }).click()
+        await expect(dialog.getByRole('alert')).toHaveText(
+          'Could not dismiss this warning. Try again.',
+        )
+        await expect(dialog).toContainText(warning)
+      }
+      await dialog.getByRole('button', { name: 'Dismiss warning' }).click()
+      await expect(dialog).not.toContainText(warning)
+      await popup.reload()
+      await expect(popup.getByText('3 tabs in this window')).toBeVisible()
+      await details.click()
+      await expect(dialog).toBeVisible()
+      await expect(dialog).not.toContainText(warning)
+    },
+  )
+}
+
+test('the running worker reports an automatic grouping failure even if saving the warning fails', async ({
+  extension: { popup, worker },
+}) => {
+  await worker.evaluate(() => {
+    const session = chrome.storage.session
+    const write = session.set.bind(session)
+    session.set = (async (items: Record<string, unknown>) => {
+      if (
+        Object.keys(items).some(
+          (key) =>
+            key.startsWith('tabbed-ram-saver-group-') || key.startsWith('automaticGroupWarning-'),
+        )
+      )
+        throw new Error('Storage unavailable')
+      return write(items)
+    }) as typeof session.set
+  })
+  const first = await openTab(popup, 'https://warning.test/first')
+  const second = await openTab(popup, 'https://warning.test/second')
+  await groupThenSleep(popup)
+  await expect(popup.getByText('Group details not saved')).toBeVisible()
+  await popup.reload()
+  await popup.getByRole('button', { name: 'Sleep details' }).click()
+  const dialog = popup.getByRole('dialog')
+  await expect(dialog).toContainText('Could not save group details for 2 tabs.')
+  await popup.evaluate((id) => chrome.tabs.remove(id), second)
+  await expect(dialog).toContainText('Could not save group details for 1 tab.')
+  await popup.evaluate((id) => chrome.tabs.ungroup(id), first)
+  await expect(dialog).not.toContainText('Could not save group details')
+  await expect(popup.getByText('Group details not saved')).not.toBeVisible()
+})

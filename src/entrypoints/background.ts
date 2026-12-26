@@ -2,6 +2,7 @@ import { defineBackground } from 'wxt/utils/define-background'
 import { forgetGroup, groupTabs, checkGroupUpdate } from '../groups'
 import type { Request, Result } from '../platform/actions'
 import { preferences } from '../platform/storage'
+import { groupWarnings, restoreGroupWarnings, type WarningRequest } from '../platform/groupWarnings'
 import { exceptionKey, exceptionPrefix } from '../platform/sleepExceptions'
 import { isWebTab, matchKey } from '../policy'
 import { sameTimer, scheduleSleep, sleepAlarm, sleepTabs, trackIdle } from '../sleep'
@@ -29,6 +30,7 @@ export default defineBackground(() => {
   let groupingRevision = 0
   const loading = new Map<number, Set<number>>()
   let watchedHosts: readonly string[] = []
+  void enqueue(restoreGroupWarnings)
   void enqueue(async () => scheduleSleep(await preferences.getValue()))
 
   // Coalesce bursts. Events must invalidate a running discard check immediately,
@@ -193,14 +195,24 @@ export default defineBackground(() => {
   })
   chrome.tabGroups.onRemoved.addListener(({ id }) => {
     changes.groups.add(id)
-    void enqueue(() => forgetGroup(id))
+    void enqueue(async () => {
+      await groupWarnings([id])
+      await forgetGroup(id)
+    })
     refreshTimers()
   })
 
   chrome.runtime.onMessage.addListener(
-    (message: Request, sender, reply: (r: Result | null) => void) => {
+    (message: Request | WarningRequest, sender, reply: (r: Result | number[] | null) => void) => {
+      if (sender.id !== chrome.runtime.id) return false
+      if (message?.action === 'groupWarnings') {
+        const { dismiss } = message
+        if (dismiss !== undefined && (!Array.isArray(dismiss) || !dismiss.every(Number.isInteger)))
+          return false
+        enqueue(() => groupWarnings(dismiss)).then(reply, () => reply(null))
+        return true
+      }
       if (
-        sender.id !== chrome.runtime.id ||
         !Number.isInteger(message?.windowId) ||
         message.windowId < 0 ||
         !['sleep', 'group'].includes(message.action)

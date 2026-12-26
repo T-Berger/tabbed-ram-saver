@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { TriangleAlert } from 'lucide-react'
+import { useGroupWarnings } from './useGroupWarnings'
 import {
   allowOnce,
   exceptionKey,
@@ -56,6 +58,7 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
   const [error, setError] = useState(false)
   const [saving, setSaving] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
+  const warning = useGroupWarnings(tabs)
   const grouped = settings.groupSleepMinutes > 0
   const snapshot = useGroupTimers(tabs, grouped)
   const active = tabs.find((tab) => tab.active)
@@ -115,7 +118,14 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
 
   return (
     <footer>
-      {summary}
+      {warning.count ? (
+        <span className="warning-summary" role="status" aria-label="Automatic grouping warning">
+          <TriangleAlert size={16} aria-hidden="true" />
+          Group details not saved
+        </span>
+      ) : (
+        summary
+      )}
       <button
         className="details"
         onClick={() => {
@@ -127,6 +137,23 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
       </button>
       <dialog ref={dialog} aria-labelledby="sleep-details">
         <h2 id="sleep-details">Sleep details</h2>
+        {warning.count > 0 && (
+          <div className="group-warning">
+            <strong>
+              Could not save group details for {warning.count}{' '}
+              {warning.count === 1 ? 'tab' : 'tabs'}.
+            </strong>
+            <p>
+              The grouped sleep timer skips {warning.count === 1 ? 'this tab' : 'these tabs'}. To
+              retry, ungroup in Chrome and choose{' '}
+              {settings.mode === 'site' ? 'Group by site' : 'Group by URL'}.
+            </p>
+            <button type="button" className="details" onClick={warning.dismiss}>
+              Dismiss warning
+            </button>
+            {warning.error && <p role="alert">Could not dismiss this warning. Try again.</p>}
+          </div>
+        )}
         <p>Tabs in this window</p>
         <dl>
           {Array.from(reasons, ([label, count]) => (
@@ -136,7 +163,7 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
             </div>
           ))}
         </dl>
-        {reasons.has('No matching Tabbed group timer') && (
+        {!warning.count && reasons.has('No matching Tabbed group timer') && (
           <p>
             Only matching groups created by Tabbed this session qualify. Renamed or shared groups
             stay awake.

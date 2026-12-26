@@ -1,3 +1,4 @@
+import { flagGroup } from './platform/groupWarnings'
 import { isWebTab, matchKey, type MatchMode } from './policy'
 
 export interface Batch {
@@ -282,6 +283,7 @@ async function applyGroups(
           await claimGroup(id, windowId, batch, mode, { title, color }, edits)
         } catch {
           detailsFailed += tabIds.length
+          if (automatic) await flagGroup(id)
         }
       } else {
         const [group, members] = await Promise.all([

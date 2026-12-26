@@ -50,19 +50,20 @@ Choose **By website** or **By exact URL** below **Auto-group**. The manual butto
 - **By exact URL** compares the complete browser URL, including its query and fragment. Groups are named after the host so the label does not expose a path or query.
 - **Auto-group** starts off. Enable it to group matches as pages load. Selecting a grouped sleep delay also enables it. Each window is handled separately.
 - New groups need at least two matching tabs. The extension skips pinned, private, split-view and non-web tabs. It never pulls a tab out of an existing group. It can extend its own matching groups within the same browser session. It leaves groups you created, renamed, recolored or shared alone. After a browser or extension restart, it treats existing groups as yours.
-- For manual grouping, if Chrome groups tabs but cannot save their name, color or ownership details, the popup reports the grouped count and the affected count separately. The group stays in Chrome and Tabbed leaves it alone.
+- If Chrome creates a group but Tabbed cannot save its details, the group stays in Chrome. The grouped sleep timer skips it. Manual sleep and all-sites sleep still follow their usual rules.
+- For automatic grouping, [**Group details not saved**](docs/group-warning.png) appears in the affected window. Open **Sleep details** for the current number of affected tabs. To retry, ungroup them in Chrome and use **Group by site** or **Group by URL**. **Dismiss warning** hides the message without changing the group. Manual grouping reports partial success directly in the popup.
 - Changing the matching mode leaves existing groups in place. To regroup them, turn off **Auto-group**, ungroup them in Chrome, then choose a mode and click the matching group button.
 
 ## Local data and permissions
 
 The extension uses no content scripts, host permissions, analytics or remote services. Chrome handles page reloads and any browser syncing of your native tab groups.
 
-| Permission  | Purpose                                                                                                                                                        |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tabs`      | Read tab URLs and states, match pages and discard eligible tabs.                                                                                               |
-| `tabGroups` | Inspect group membership and labels, then name and color new groups.                                                                                           |
-| `alarms`    | Schedule inactivity checks for the selected sleep mode.                                                                                                        |
-| `storage`   | Keep settings and protected hosts on this device. Session storage holds tab and group IDs, idle times, group labels and colors, and one-time exceptions by ID. |
+| Permission  | Purpose                                                                                                                                                                    |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tabs`      | Read tab URLs and states, match pages and discard eligible tabs.                                                                                                           |
+| `tabGroups` | Inspect group membership and labels, then name and color new groups.                                                                                                       |
+| `alarms`    | Schedule inactivity checks for the selected sleep mode.                                                                                                                    |
+| `storage`   | Keep settings and protected hosts on this device. Session storage holds tab and group IDs, idle times, group labels and colors, one-time exceptions and group warning IDs. |
 
 ## Development
 

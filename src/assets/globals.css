@@ -483,3 +483,27 @@ footer dl > div {
 footer dd {
   font-weight: 650;
 }
+.warning-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--destructive);
+  font-weight: 600;
+}
+.group-warning {
+  background: var(--muted);
+  border-radius: 12px;
+  padding: 14px;
+  margin-block: 14px;
+  text-align: left;
+}
+.group-warning strong {
+  color: var(--foreground);
+  font-size: 14px;
+}
+.group-warning p {
+  margin-block: 6px;
+}
+.group-warning .details {
+  min-height: 28px;
+}
