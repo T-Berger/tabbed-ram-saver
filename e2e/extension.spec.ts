@@ -1,6 +1,22 @@
 import { expect, type Page, type Worker } from '@playwright/test'
 import { test, openTab, groupOf, groupThenSleep, groupedTimers, checkAt } from './fixtures'
 
+// Load both pages through the fixture first. Passing URLs to windows.create can
+// start their requests before Playwright has attached the test routes.
+async function openPairInOtherWindow(popup: Page, url: string) {
+  const first = await openTab(popup, url)
+  const second = await openTab(popup, url)
+  return popup.evaluate(
+    async ({ first, second }) => {
+      const window = await chrome.windows.create({ focused: false, tabId: first })
+      const windowId = window!.id!
+      await chrome.tabs.move(second, { windowId, index: -1 })
+      return windowId
+    },
+    { first, second },
+  )
+}
+
 test('the toolbar popup fits and sleeps only eligible tabs, which reload on activation', async ({
   extension: { popup },
 }) => {
@@ -79,13 +95,7 @@ test('groups by exact URL or website within one window, preserving user groups',
     await chrome.tabGroups.update(groupId, { title: 'Research', color: 'pink' })
     return groupId
   }, user)
-  const secondWindow = await popup.evaluate(
-    async () =>
-      (await chrome.windows.create({
-        focused: false,
-        url: ['https://docs.test/a?x=1', 'https://docs.test/a?x=1'],
-      }))!.id!,
-  )
+  const secondWindow = await openPairInOtherWindow(popup, 'https://docs.test/a?x=1')
   const mode = popup.getByRole('combobox', { name: 'Group tabs by' })
   await mode.selectOption('page')
   await popup.reload()
@@ -227,13 +237,7 @@ test('sleeping tabs group without reloading and other windows are untouched', as
   await openTab(popup, 'https://library.test/book')
   await openTab(popup, 'https://library.test/book')
   await openTab(popup, 'https://library.test/list')
-  const elsewhere = await popup.evaluate(async () => {
-    const window = await chrome.windows.create({
-      focused: false,
-      url: ['https://library.test/book', 'https://library.test/book'],
-    })
-    return window!.id!
-  })
+  const elsewhere = await openPairInOtherWindow(popup, 'https://library.test/book')
   await expect
     .poll(() =>
       popup.evaluate(

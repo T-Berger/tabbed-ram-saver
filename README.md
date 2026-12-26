@@ -70,7 +70,7 @@ The exception covers only the sleeping tabs you reviewed. It leaves Chrome’s a
 
 Choose **By website** or **By exact URL** below **Auto-group**. The manual button changes to **Group by site** or **Group by URL**. It groups existing matches in the current window even with Auto-group off.
 
-New groups have short labels such as **▶️ YouTube**, **🐙 GitHub** and **Example**. Tabbed removes a leading `www.` and common domain endings for display. It keeps matching on the full host and port even if two labels look alike. The symbols are local text. Tabbed never contacts an icon service.
+Tabbed automatically gives new groups short names and icons. It uses familiar names such as **▶️ YouTube** and **🐙 GitHub**, picks an icon for common subdomains such as **🛒 Shop.example**, and uses **🌐** for other websites. For example, `www.example.de` becomes **🌐 Example**. Local addresses and IP addresses stay visible in full. Matching still uses the full host and port even if two labels look alike. All icons are local text. Tabbed never contacts an icon service.
 
 For existing groups, open **Sleep details → Review open groups across windows → Preview names**. Choose **Shorten group names** to change labels that exactly match every member’s website. This works even with sleep disabled. It skips mixed sites, shared groups and custom labels, preserves colors and tabs, and keeps any repeat approvals already in place. Manually renaming a group still cancels its approval.
 

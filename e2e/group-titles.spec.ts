@@ -13,7 +13,7 @@ test('compact labels keep distinct website identities and never authorize a pers
   await popup.evaluate(
     async (ids) => {
       const g = await chrome.tabs.group({ tabIds: ids })
-      await chrome.tabGroups.update(g, { title: 'Example' })
+      await chrome.tabGroups.update(g, { title: '🌐 Example' })
     },
     [manual, manual2] as [number, number],
   )
@@ -25,7 +25,7 @@ test('compact labels keep distinct website identities and never authorize a pers
   expect(await groupOf(popup, second)).toBe(group)
   expect(await groupOf(popup, third)).not.toBe(group)
   expect(await popup.evaluate(async (g) => (await chrome.tabGroups.get(g)).title, group)).toBe(
-    'Example',
+    '🌐 Example',
   )
   const sibling = await openTab(popup, 'https://www.example.com/three')
   await expect.poll(() => groupOf(popup, sibling)).toBe(group)
@@ -37,6 +37,28 @@ test('compact labels keep distinct website identities and never authorize a pers
   )
   await drainWorker(popup)
   await expect.poll(() => groupedTimers(popup)).toEqual([third, fourth].sort((a, b) => a - b))
+})
+
+test('Auto-group gives new website groups a fallback or site-specific icon', async ({
+  extension: { popup },
+}) => {
+  const toggle = popup.getByRole('switch', { name: 'Auto-group' })
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  for (const [site, title] of [
+    ['www.orchard.de', '🌐 Orchard'],
+    ['www.youtube.com', '▶️ YouTube'],
+  ] as const) {
+    const first = await openTab(popup, 'https://' + site + '/one')
+    const second = await openTab(popup, 'https://' + site + '/two')
+    await expect
+      .poll(async () => {
+        const group = await groupOf(popup, first)
+        if (group < 0 || (await groupOf(popup, second)) !== group) return undefined
+        return popup.evaluate(async (id) => (await chrome.tabGroups.get(id)).title, group)
+      })
+      .toBe(title)
+  }
 })
 
 test('shortening approved website titles preserves repeat sleep and custom names', async ({

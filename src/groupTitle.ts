@@ -24,7 +24,12 @@ const labels = new Map([
   ['twitch.tv', '🎮 Twitch'],
   ['claude.ai', '✳️ Claude'],
   ['google.com', '🔎 Google'],
+  ['google.de', '🔎 Google'],
+  ['google.co.uk', '🔎 Google'],
   ['mail.google.com', '✉️ Gmail'],
+  ['meet.google.com', '📹 Meet'],
+  ['photos.google.com', '📷 Photos'],
+  ['translate.google.com', '💬 Translate'],
   ['calendar.google.com', '📅 Calendar'],
   ['drive.google.com', '📁 Drive'],
   ['docs.google.com', '📄 Docs'],
@@ -34,10 +39,44 @@ const labels = new Map([
   ['linkedin.com', '💼 LinkedIn'],
   ['amazon.com', '🛒 Amazon'],
   ['amazon.de', '🛒 Amazon'],
+  ['amazon.co.uk', '🛒 Amazon'],
   ['bahn.de', '🚆 Bahn'],
   ['open.spotify.com', '🎵 Spotify'],
   ['netflix.com', '🎬 Netflix'],
   ['figma.com', '🎨 Figma'],
+  ['web.whatsapp.com', '💬 WhatsApp'],
+  ['web.telegram.org', '💬 Telegram'],
+  ['teams.microsoft.com', '💬 Teams'],
+  ['x.com', '💬 X'],
+  ['facebook.com', '💬 Facebook'],
+  ['tiktok.com', '🎬 TikTok'],
+  ['ebay.de', '🛒 eBay'],
+  ['ebay.com', '🛒 eBay'],
+  ['booking.com', '🏨 Booking'],
+  ['wikipedia.org', '📚 Wikipedia'],
+  ['en.wikipedia.org', '📚 Wikipedia'],
+  ['de.wikipedia.org', '📚 Wikipedia'],
+])
+
+// Generic symbols describe a subdomain without assuming a specific service.
+const sectionIcons = new Map([
+  ['blog', '✍️'],
+  ['calendar', '📅'],
+  ['chat', '💬'],
+  ['docs', '📄'],
+  ['events', '🎟️'],
+  ['forum', '💬'],
+  ['help', '💡'],
+  ['mail', '✉️'],
+  ['maps', '📍'],
+  ['music', '🎵'],
+  ['news', '📰'],
+  ['photos', '📷'],
+  ['shop', '🛒'],
+  ['store', '🛒'],
+  ['support', '💡'],
+  ['video', '🎬'],
+  ['wiki', '📚'],
 ])
 
 export function groupTitle(host: string) {
@@ -45,7 +84,10 @@ export function groupTitle(host: string) {
   if (host.startsWith('[') || /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(host)) return host
   const [name, port] = host.split(':')
   if (!name || !name.includes('.')) return host
-  const site = name.replace(/\.$/, '').replace(/^www\.(?=[^.]+\.)/, '')
+  const site = name
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/^www\.(?=[^.]+\.)/, '')
   const suffix = port ? ':' + port : ''
   const known = labels.get(site)
   if (known) return known + suffix
@@ -57,7 +99,8 @@ export function groupTitle(host: string) {
   }
   const stem = parts.join('.') || site
   const short = stem.length > 16 ? stem.slice(0, 15) + '…' : stem
-  return short.charAt(0).toUpperCase() + short.slice(1) + suffix
+  const icon = parts.length > 1 ? sectionIcons.get(parts[0]!) : undefined
+  return (icon ?? '🌐') + ' ' + short.charAt(0).toUpperCase() + short.slice(1) + suffix
 }
 
 // A full website label is safe to offer for shortening only when every tab
