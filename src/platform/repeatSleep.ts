@@ -180,7 +180,7 @@ export async function shortenNames(targets: LabelTarget[]) {
 
 // A label change never grants group ownership or starts a timer. Refresh
 // existing repeat approvals only for the exact groups in the user's preview.
-async function applyNames(targets: LabelTarget[], canceled: () => boolean) {
+async function applyNames(targets: LabelTarget[], canceled: (id: number) => boolean) {
   const entries = await readEntries()
   let changed = 0
   for (const target of targets) {
@@ -188,7 +188,7 @@ async function applyNames(targets: LabelTarget[], canceled: () => boolean) {
       chrome.tabGroups.get(target.id).catch(() => undefined),
       chrome.tabs.query({ groupId: target.id, windowType: 'normal' }),
     ])
-    if (!group || canceled()) continue
+    if (!group || canceled(target.id)) continue
     const current = labelTarget(group, tabs)
     if (
       !current ||
@@ -217,7 +217,10 @@ async function applyNames(targets: LabelTarget[], canceled: () => boolean) {
   return changed
 }
 
-export async function changeRepeat(request: RepeatRequest, canceled: () => boolean) {
+export async function changeRepeat(
+  request: RepeatRequest,
+  canceled: (groupId?: number) => boolean,
+) {
   if (request.action === 'stopRepeat') {
     const entries: Entries = await readEntries().catch(() => ({}))
     await save({})

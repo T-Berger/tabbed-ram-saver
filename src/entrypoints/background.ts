@@ -350,7 +350,13 @@ export default defineBackground(() => {
         const revision = timerRevision
         enqueue(async () => {
           await recoverSleepSession()
-          const count = await changeRepeat(message, () => revision !== timerRevision)
+          // A rename can land while the preview's group and member reads
+          // are in flight. Never overwrite an edit waiting behind this command.
+          const count = await changeRepeat(
+            message,
+            (id) =>
+              revision !== timerRevision || (id !== undefined && changes.pendingEdits.has(id)),
+          )
           refreshTimers()
           return count
         }).then(reply, () => reply(null))

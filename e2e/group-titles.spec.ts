@@ -192,3 +192,43 @@ test('group names can be previewed with sleep off and a later hand edit wins', a
   await expect(review.getByRole('button', { name: /Shorten/ })).toHaveCount(0)
   expect(await groupedTimers(popup)).toEqual([])
 })
+
+test('a manual edit during the last group lookup wins over shortening', async ({
+  extension: { popup, worker },
+}) => {
+  const tab = await openTab(popup, 'https://www.example.org/page')
+  const id = await popup.evaluate(async (tab) => {
+    const id = await chrome.tabs.group({ tabIds: [tab] })
+    await chrome.tabGroups.update(id, { title: 'www.example.org' })
+    return id
+  }, tab)
+  await drainWorker(popup)
+  const review = await popup.context().newPage()
+  await review.goto(new URL('/existing-groups.html', popup.url()).href)
+  const change = review.getByRole('button', { name: 'Shorten 1 group name' })
+  await expect(change).toBeEnabled()
+  await worker.evaluate((target) => {
+    const get = chrome.tabGroups.get.bind(chrome.tabGroups)
+    chrome.tabGroups.get = (async (id: number) => {
+      const previous = await get(id)
+      if (id === target) {
+        chrome.tabGroups.get = get
+        await new Promise<void>((resolve, reject) => {
+          function changed(group: chrome.tabGroups.TabGroup) {
+            if (group.id !== id || group.title !== 'My reading list') return
+            chrome.tabGroups.onUpdated.removeListener(changed)
+            resolve()
+          }
+          chrome.tabGroups.onUpdated.addListener(changed)
+          void chrome.tabGroups.update(id, { title: 'My reading list' }).catch(reject)
+        })
+      }
+      return previous
+    }) as typeof chrome.tabGroups.get
+  }, id)
+  await change.click()
+  await expect(review.getByRole('alert')).toContainText('Some names could not be updated')
+  expect(await popup.evaluate((id) => chrome.tabGroups.get(id), id)).toMatchObject({
+    title: 'My reading list',
+  })
+})
