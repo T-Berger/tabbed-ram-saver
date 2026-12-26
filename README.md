@@ -87,3 +87,7 @@ The full check verifies formatting, lints, runs the unit tests, type-checks, bui
 The WXT development runner uses the same Chromium dependency as the tests. This project does not need the optional `web-ext` launcher. The npm override for `linkedom@0.18.15` selects `htmlparser2@11.0.0` so WXT’s HTML parser uses the patched `domutils` version in the lockfile. Recheck this override when updating WXT or linkedom. Run `npm audit` after a clean install to check development dependencies too.
 
 See [third-party notices](public/THIRD_PARTY_NOTICES.txt) for attribution.
+
+## Licence
+
+[MIT](LICENSE)

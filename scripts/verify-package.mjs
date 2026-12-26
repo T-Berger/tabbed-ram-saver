@@ -66,7 +66,12 @@ for (const size of [16, 32, 48, 128]) {
   assert.equal(png.getUint32(16), size, 'Unexpected icon width')
   assert.equal(png.getUint32(20), size, 'Unexpected icon height')
 }
-file('THIRD_PARTY_NOTICES.txt')
+assert.equal(pkg.license, 'MIT')
+assert.equal(strFromU8(file('LICENSE.txt')), readFileSync('LICENSE', 'utf8'))
+assert.equal(
+  strFromU8(file('THIRD_PARTY_NOTICES.txt')),
+  readFileSync('public/THIRD_PARTY_NOTICES.txt', 'utf8'),
+)
 if (modules.has('i18n')) {
   assert.equal(manifest.default_locale, 'en')
   for (const locale of ['en', 'de']) file('_locales/' + locale + '/messages.json')

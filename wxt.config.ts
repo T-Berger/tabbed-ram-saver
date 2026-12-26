@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { chromium, type BrowserContext } from '@playwright/test'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'wxt'
@@ -21,6 +22,9 @@ export default defineConfig({
   vite: () => ({ plugins: [tailwindcss()] }),
   webExt: { disabled: process.env.npm_lifecycle_event === 'watch' },
   hooks: {
+    'build:publicAssets'({ config }, files) {
+      files.push({ absoluteSrc: resolve(config.root, 'LICENSE'), relativeDest: 'LICENSE.txt' })
+    },
     'config:resolved'(wxt) {
       if (wxt.config.command !== 'serve') return
       const { outDir, webExt } = wxt.config
