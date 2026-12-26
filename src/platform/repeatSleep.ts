@@ -1,5 +1,5 @@
 import { matchingGroupIds, reviewHosts, reviewLabelKey } from '../groups'
-import { groupTitle } from '../groupTitle'
+import { labelTarget, type LabelTarget } from '../groupTitle'
 import { matchKey } from '../policy'
 import { preferences, type Settings } from './storage'
 import { requireSleepReset } from './sleepExceptions'
@@ -21,7 +21,7 @@ export type RepeatRequest =
       minutes: number
     }
   | { action: 'stopRepeat' }
-  | { action: 'shortenRepeat' }
+  | { action: 'shortenNames'; targets: LabelTarget[] }
 
 async function readEntries(): Promise<Entries> {
   const saved = await chrome.storage.session.get<{ repeatSleepTabs?: Entries }>(repeatKey)
@@ -148,15 +148,7 @@ export async function previewRepeat() {
   await chrome.runtime.sendMessage({ action: 'repeatReady' }).catch(() => {})
   const { entries, candidates } = await snapshot()
   const saved = await savedRecovery()
-  const longNames = new Set(
-    Object.values(entries)
-      .filter(
-        (entry) =>
-          (entry.title ?? entry.host) === entry.host && groupTitle(entry.host) !== entry.host,
-      )
-      .map((entry) => entry.group),
-  ).size
-  return { enrolled: Object.keys(entries).length, candidates, remembered: !!saved, longNames }
+  return { enrolled: Object.keys(entries).length, candidates, remembered: !!saved }
 }
 
 async function send(message: RepeatRequest) {
@@ -182,36 +174,47 @@ export async function stopRepeat() {
   await send({ action: 'stopRepeat' })
 }
 
-export async function shortenRepeat() {
-  await send({ action: 'shortenRepeat' })
+export async function shortenNames(targets: LabelTarget[]) {
+  return send({ action: 'shortenNames', targets })
 }
 
-// Only shorten approved website groups, on request. Do not claim ownership,
-// rename a custom group or change its color or membership.
-async function shortenApproved(canceled: () => boolean) {
+// A label change never grants group ownership or starts a timer. Refresh
+// existing repeat approvals only for the exact groups in the user's preview.
+async function applyNames(targets: LabelTarget[], canceled: () => boolean) {
   const entries = await readEntries()
-  const visited = new Set<number>()
-  for (const entry of Object.values(entries)) {
-    if (visited.has(entry.group)) continue
-    visited.add(entry.group)
-    const title = groupTitle(entry.host)
-    if ((entry.title ?? entry.host) !== entry.host || title === entry.host) continue
+  let changed = 0
+  for (const target of targets) {
     const [group, tabs] = await Promise.all([
-      chrome.tabGroups.get(entry.group),
-      chrome.tabs.query({ groupId: entry.group }),
+      chrome.tabGroups.get(target.id).catch(() => undefined),
+      chrome.tabs.query({ groupId: target.id, windowType: 'normal' }),
     ])
+    if (!group || canceled()) continue
+    const current = labelTarget(group, tabs)
     if (
-      canceled() ||
-      !sameGroup(group, entry) ||
-      !matchingGroupIds(tabs, [group], new Set([entry.group]), 'site').has(entry.group)
+      !current ||
+      current.window !== target.window ||
+      current.host !== target.host ||
+      current.color !== target.color ||
+      current.title !== target.title ||
+      current.ids.length !== target.ids.length ||
+      current.ids.some((id, i) => id !== target.ids[i])
     )
       continue
-    const updated = await chrome.tabGroups.update(entry.group, { title })
-    if (updated?.title !== title || updated.color !== entry.color || updated.shared) continue
-    for (const item of Object.values(entries)) if (item.group === entry.group) item.title = title
-    await save(entries)
+    const approved = Object.values(entries).filter((entry) => entry.group === group.id)
+    if (approved.some((entry) => !sameGroup(group, entry))) continue
+
+    const { title, host, color } = current
+    const updated = await chrome.tabGroups.update(group.id, { title })
+    if (updated?.title !== title || updated.color !== color || updated.shared) continue
+    if (approved.length) {
+      for (const item of approved) item.title = title
+      await save(entries)
+    } else {
+      await chrome.storage.session.set({ [reviewLabelKey(group.id)]: { title, host, color } })
+    }
+    changed++
   }
-  return Object.keys(entries).length
+  return changed
 }
 
 export async function changeRepeat(request: RepeatRequest, canceled: () => boolean) {
@@ -234,7 +237,7 @@ export async function changeRepeat(request: RepeatRequest, canceled: () => boole
         .catch(() => {})
     return 0
   }
-  if (request.action === 'shortenRepeat') return shortenApproved(canceled)
+  if (request.action === 'shortenNames') return applyNames(request.targets, canceled)
   const { entries, candidates, groups, minutes } = await snapshot()
   if (
     !minutes ||

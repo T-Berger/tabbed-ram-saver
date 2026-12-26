@@ -39,7 +39,7 @@ test('compact labels keep distinct website identities and never authorize a pers
   await expect.poll(() => groupedTimers(popup)).toEqual([third, fourth].sort((a, b) => a - b))
 })
 
-test('shortening only approved website titles preserves repeat sleep and custom names', async ({
+test('shortening approved website titles preserves repeat sleep and custom names', async ({
   extension: { popup },
 }) => {
   const original = await openTab(popup, 'https://www.youtube.com/a')
@@ -87,4 +87,108 @@ test('shortening only approved website titles preserves repeat sleep and custom 
     .toMatchObject({ active: true, status: 'complete' })
   await popup.bringToFront()
   await expect.poll(() => groupedTimers(popup)).toEqual([id])
+})
+
+test('shortening only the reviewed website groups does not enable sleep or claim ownership', async ({
+  extension: { popup },
+}) => {
+  async function makeGroup(
+    title: string,
+    color: chrome.tabGroups.TabGroup['color'],
+    first: string,
+    second?: string,
+  ) {
+    const tabIds: [number, ...number[]] = [await openTab(popup, first)]
+    if (second) tabIds.push(await openTab(popup, second))
+    return popup.evaluate(
+      async ({ title, color, tabIds }) => {
+        const id = await chrome.tabs.group({ tabIds })
+        await chrome.tabGroups.update(id, { title, color })
+        return id
+      },
+      { title, color, tabIds },
+    )
+  }
+
+  const videos = await makeGroup(
+    'www.youtube.com',
+    'blue',
+    'https://www.youtube.com/a',
+    'https://www.youtube.com/b',
+  )
+  const code = await makeGroup('github.com', 'green', 'https://github.com/project')
+  const mixed = await makeGroup(
+    'www.youtube.com',
+    'purple',
+    'https://www.youtube.com/c',
+    'https://github.com/other',
+  )
+  const custom = await makeGroup('Watch later', 'pink', 'https://www.youtube.com/d')
+  await groupThenSleep(popup)
+  await drainWorker(popup)
+  const review = await popup.context().newPage()
+  await review.goto(new URL('/existing-groups.html', popup.url()).href)
+  const shorten = review.getByRole('button', { name: 'Shorten 2 group names', exact: true })
+  await expect(shorten).toBeEnabled()
+
+  // This group would qualify, but it was absent from the preview.
+  const late = await makeGroup('www.reddit.com', 'orange', 'https://www.reddit.com/news')
+  await shorten.click()
+  await expect
+    .poll(() =>
+      popup.evaluate(
+        async (ids) =>
+          Promise.all(
+            ids.map(async (id) => {
+              const { title, color } = await chrome.tabGroups.get(id)
+              return [title, color]
+            }),
+          ),
+        [videos, code, mixed, custom, late],
+      ),
+    )
+    .toEqual([
+      ['▶️ YouTube', 'blue'],
+      ['🐙 GitHub', 'green'],
+      ['www.youtube.com', 'purple'],
+      ['Watch later', 'pink'],
+      ['www.reddit.com', 'orange'],
+    ])
+  await drainWorker(popup)
+  expect(await groupedTimers(popup)).toEqual([])
+  expect(
+    await popup.evaluate(async () => {
+      const keys = await chrome.storage.session.getKeys()
+      return keys.filter((key) => key.startsWith('tabbed-ram-saver-group-'))
+    }),
+  ).toEqual([])
+  expect(await popup.evaluate(() => chrome.storage.local.get('repeatRecovery'))).toEqual({})
+})
+
+test('group names can be previewed with sleep off and a later hand edit wins', async ({
+  extension: { popup },
+}) => {
+  const tab = await openTab(popup, 'https://www.bahn.de/train')
+  const id = await popup.evaluate(async (tab) => {
+    const id = await chrome.tabs.group({ tabIds: [tab] })
+    await chrome.tabGroups.update(id, { title: 'www.bahn.de' })
+    return id
+  }, tab)
+  await popup.getByRole('button', { name: 'Sleep details' }).click()
+  const opened = popup.context().waitForEvent('page')
+  await popup.getByRole('button', { name: 'Review open groups across windows' }).click()
+  const review = await opened
+  await expect(review.getByText(/Turn on grouped sleep/)).toBeVisible()
+  await review.getByText('Preview names').click()
+  await expect(review.getByText('🚆 Bahn')).toBeVisible()
+  await popup.evaluate((id) => chrome.tabGroups.update(id, { title: 'My trip' }), id)
+  await review.getByRole('button', { name: 'Shorten 1 group name' }).click()
+  await expect(review.getByRole('alert')).toContainText('Some names could not be updated')
+  expect(await popup.evaluate((id) => chrome.tabGroups.get(id), id)).toMatchObject({
+    title: 'My trip',
+  })
+  await review.getByRole('button', { name: 'Refresh' }).click()
+  await expect(review.getByText(/Turn on grouped sleep/)).toBeVisible()
+  await expect(review.getByRole('button', { name: /Shorten/ })).toHaveCount(0)
+  expect(await groupedTimers(popup)).toEqual([])
 })

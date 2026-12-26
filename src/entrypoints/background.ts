@@ -343,7 +343,7 @@ export default defineBackground(() => {
       if (
         message?.action === 'enableRepeat' ||
         message?.action === 'stopRepeat' ||
-        message?.action === 'shortenRepeat'
+        message?.action === 'shortenNames'
       ) {
         if (sender.url !== chrome.runtime.getURL('existing-groups.html')) return false
         if (message.action === 'stopRepeat') timerRevision++

@@ -1,12 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  enableRepeat,
-  previewRepeat,
-  stopRepeat,
-  rememberExisting,
-  shortenRepeat,
-} from '@/platform/repeatSleep'
+import { enableRepeat, previewRepeat, stopRepeat, rememberExisting } from '@/platform/repeatSleep'
 import { matchKey } from '@/policy'
 import './repeat.css'
 
@@ -60,19 +54,6 @@ export function RepeatSleep({ minutes }: { minutes: number }) {
     setError(false)
     try {
       if ((await rememberExisting()) !== enrolled) throw new Error('Review changed')
-      setPreview(await previewRepeat())
-    } catch {
-      setError(true)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function shorten() {
-    setBusy(true)
-    setError(false)
-    try {
-      await shortenRepeat()
       setPreview(await previewRepeat())
     } catch {
       setError(true)
@@ -137,13 +118,6 @@ export function RepeatSleep({ minutes }: { minutes: number }) {
                 </Button>
               </div>
             ))}
-          {preview.longNames > 0 && (
-            <div className="actions">
-              <Button variant="secondary" disabled={busy} onClick={shorten}>
-                Shorten {preview.longNames} group {preview.longNames === 1 ? 'name' : 'names'}
-              </Button>
-            </div>
-          )}
           <div className="actions">
             {enrolled > 0 ? (
               <Button variant="secondary" disabled={busy} onClick={change}>

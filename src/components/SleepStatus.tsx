@@ -229,11 +229,9 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
             window.
           </p>
         )}
-        {grouped && (
-          <button type="button" className="protect" onClick={reviewOpenGroups}>
-            Review open groups across windows
-          </button>
-        )}
+        <button type="button" className="protect" onClick={reviewOpenGroups}>
+          Review open groups across windows
+        </button>
         {reviewError && <p role="alert">Could not open the review window. Try again.</p>}
         <div className="actions">
           <Button variant="secondary" onClick={() => dialog.current?.close()}>

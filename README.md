@@ -72,7 +72,7 @@ Choose **By website** or **By exact URL** below **Auto-group**. The manual butto
 
 New groups have short labels such as **▶️ YouTube**, **🐙 GitHub** and **Example**. Tabbed removes a leading `www.` and common domain endings for display. It keeps matching on the full host and port even if two labels look alike. The symbols are local text. Tabbed never contacts an icon service.
 
-For older groups with repeat sleep enabled, open **Sleep details → Review open groups across windows** and choose **Shorten group names**. This updates only the approved groups that still have their full website name. It preserves their color, tabs and repeat settings. Manually renaming a group still cancels its approval.
+For existing groups, open **Sleep details → Review open groups across windows → Preview names**. Choose **Shorten group names** to change labels that exactly match every member’s website. This works even with sleep disabled. It skips mixed sites, shared groups and custom labels, preserves colors and tabs, and keeps any repeat approvals already in place. Manually renaming a group still cancels its approval.
 
 - **By website** matches the host and non-default port, so two pages on `docs.example.com` match each other. Subdomains stay separate.
 - **By exact URL** compares the complete browser URL, including its query and fragment. The short label never includes the path or query.

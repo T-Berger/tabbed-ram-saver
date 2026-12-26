@@ -1,6 +1,6 @@
 {
   "name": "tabbed-ram-saver",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "private": true,
   "license": "MIT",
   "description": "Free memory by putting idle tabs to sleep. Group tabs by site or exact URL without closing them.",

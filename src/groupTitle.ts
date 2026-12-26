@@ -1,3 +1,5 @@
+import { isWebTab, matchKey } from './policy'
+
 // Native group chips support text and a color. These symbols are local text,
 // never a request to a favicon service. Only match the exact known hostname.
 const labels = new Map([
@@ -32,6 +34,7 @@ const labels = new Map([
   ['linkedin.com', '💼 LinkedIn'],
   ['amazon.com', '🛒 Amazon'],
   ['amazon.de', '🛒 Amazon'],
+  ['bahn.de', '🚆 Bahn'],
   ['open.spotify.com', '🎵 Spotify'],
   ['netflix.com', '🎬 Netflix'],
   ['figma.com', '🎨 Figma'],
@@ -55,4 +58,39 @@ export function groupTitle(host: string) {
   const stem = parts.join('.') || site
   const short = stem.length > 16 ? stem.slice(0, 15) + '…' : stem
   return short.charAt(0).toUpperCase() + short.slice(1) + suffix
+}
+
+// A full website label is safe to offer for shortening only when every tab
+// confirms it. Even a single remaining tab can qualify for a label change.
+export function labelTarget(group: chrome.tabGroups.TabGroup, members: chrome.tabs.Tab[]) {
+  const host = group.title
+  if (!host || group.shared || !members.length) return
+  const title = groupTitle(host)
+  if (title === host) return
+  const ids: number[] = []
+  for (const tab of members) {
+    if (
+      tab.groupId !== group.id ||
+      tab.windowId !== group.windowId ||
+      !isWebTab(tab) ||
+      matchKey(tab.url, 'site') !== host
+    )
+      return
+    ids.push(tab.id)
+  }
+  return { id: group.id, window: group.windowId, color: group.color, host, title, ids }
+}
+
+export type LabelTarget = NonNullable<ReturnType<typeof labelTarget>>
+
+export function labelPreview(groups: chrome.tabGroups.TabGroup[], tabs: chrome.tabs.Tab[]) {
+  const labels: LabelTarget[] = []
+  for (const group of groups) {
+    const target = labelTarget(
+      group,
+      tabs.filter((tab) => tab.groupId === group.id),
+    )
+    if (target) labels.push(target)
+  }
+  return labels
 }

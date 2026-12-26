@@ -1,3 +1,4 @@
+import { labelPreview } from '@/groupTitle'
 import { existingGroupPlan, type ExistingScope } from '@/existingGroupPlan'
 import { reviewHosts } from '@/groups'
 import { preferences } from '@/platform/storage'
@@ -185,6 +186,7 @@ export async function reviewGroups(
     site,
     all,
     run,
+    labels: labelPreview(groups, tabs),
     grouped: members.length,
     alreadyAsleep: members.filter((t) => t.discarded).length,
     alreadyTimed: eligible.length - all.length,

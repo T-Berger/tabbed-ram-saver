@@ -6,6 +6,8 @@ it.each([
   ['www.example.co.uk', 'Example'],
   ['docs.example.org:8443', 'Docs.example:8443'],
   ['www.github.com', '🐙 GitHub'],
+  ['www.bahn.de', '🚆 Bahn'],
+  ['mail.google.com:8080', '✉️ Gmail:8080'],
   ['youtube.com', '▶️ YouTube'],
   ['docs.google.com', '📄 Docs'],
   ['localhost:4200', 'localhost:4200'],

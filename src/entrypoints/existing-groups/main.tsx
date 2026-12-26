@@ -1,3 +1,4 @@
+import { shortenNames } from '@/platform/repeatSleep'
 import { useEffect, useRef, useState } from 'react'
 import { Hourglass, Layers, ShieldCheck } from 'lucide-react'
 import mark from '@/assets/mark.svg'
@@ -11,6 +12,8 @@ type Result = Awaited<ReturnType<Review['run']>>
 
 function ReviewGroups() {
   const [review, setReview] = useState<Review>()
+  const [renaming, setRenaming] = useState(false)
+  const [nameError, setNameError] = useState(false)
   const [custom, setCustom] = useState(false)
   const [error, setError] = useState(false)
   const [stale, setStale] = useState<'settings' | 'timers'>()
@@ -58,6 +61,25 @@ function ReviewGroups() {
       Refresh
     </Button>
   )
+  async function shorten() {
+    if (
+      !review?.labels.length ||
+      renaming ||
+      remaining !== undefined ||
+      controller.current?.signal.aborted
+    )
+      return
+    setRenaming(true)
+    try {
+      const changed = await shortenNames(review.labels)
+      // The old one-time review must never keep using its pre-rename snapshot.
+      if (changed !== review.labels.length) throw new Error('Review changed')
+      window.location.reload()
+    } catch {
+      setNameError(true)
+      setRenaming(false)
+    }
+  }
   function start() {
     const current = controller.current
     if (
@@ -104,10 +126,54 @@ function ReviewGroups() {
           <Layers size={21} aria-hidden="true" />
           Open groups
         </div>
-        <div className="total">Sleep timers across Chrome windows</div>
+        <div className="total">Names and sleep timers across Chrome windows</div>
       </header>
       <section>
-        {stale ? (
+        {review &&
+          !stale &&
+          !error &&
+          !result &&
+          remaining === undefined &&
+          review.labels.length > 0 && (
+            <div className="repeat-sleep">
+              <h2>Short group names</h2>
+              <p>
+                Shorten full website names without changing sleep permissions. Mixed, shared and
+                custom groups stay untouched.
+              </p>
+              <details>
+                <summary>Preview names</summary>
+                <ul>
+                  {review.labels.map(({ id, host, title }) => (
+                    <li key={id}>
+                      <bdi>{host}</bdi>
+                      <span>
+                        → <bdi>{title}</bdi>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              {nameError ? (
+                <>
+                  <p role="alert">
+                    Some names could not be updated. Refresh to check the remaining groups.
+                  </p>
+                  <div className="actions">{refresh}</div>
+                </>
+              ) : (
+                <div className="actions">
+                  <Button variant="secondary" disabled={renaming} onClick={shorten}>
+                    Shorten {review.labels.length} group{' '}
+                    {review.labels.length === 1 ? 'name' : 'names'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        {renaming ? (
+          <p role="status">Updating names…</p>
+        ) : nameError && !stale ? null : stale ? (
           <>
             <h2>{remaining === undefined ? 'Review changed' : 'Timer canceled'}</h2>
             <p role="status">
