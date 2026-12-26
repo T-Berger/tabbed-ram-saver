@@ -2,10 +2,24 @@ import { defineBackground } from 'wxt/utils/define-background'
 import { forgetGroup, groupTabs, checkGroupUpdate } from '../groups'
 import type { Request, Result } from '../platform/actions'
 import { preferences } from '../platform/storage'
-import { groupWarnings, restoreGroupWarnings, type WarningRequest } from '../platform/groupWarnings'
-import { exceptionKey, exceptionPrefix } from '../platform/sleepExceptions'
+import { groupWarnings, type WarningRequest } from '../platform/groupWarnings'
+import {
+  exceptionKey,
+  exceptionPrefix,
+  requireSleepReset,
+  resetKey,
+  revokeExceptions,
+} from '../platform/sleepExceptions'
 import { isWebTab, matchKey } from '../policy'
-import { sameTimer, scheduleSleep, sleepAlarm, sleepTabs, trackIdle } from '../sleep'
+import {
+  forgetPageTimers,
+  recoverSleepSession,
+  sameTimer,
+  scheduleSleep,
+  sleepAlarm,
+  sleepTabs,
+  trackIdle,
+} from '../sleep'
 
 export default defineBackground(() => {
   // A burst of page loads and a popup click must not create competing groups.
@@ -30,8 +44,8 @@ export default defineBackground(() => {
   let groupingRevision = 0
   const loading = new Map<number, Set<number>>()
   let watchedHosts: readonly string[] = []
-  void enqueue(restoreGroupWarnings)
   void enqueue(async () => scheduleSleep(await preferences.getValue()))
+  void enqueue(recoverSleepSession)
 
   // Coalesce bursts. Events must invalidate a running discard check immediately,
   // but only the queue writes timers. Keep moves even if the tab returns before
@@ -40,6 +54,7 @@ export default defineBackground(() => {
     groups: new Set<number>(),
     members: new Set<number>(),
     revoked: new Set<number>(),
+    pages: new Set<number>(),
   }
   let navigations = new Map<number, string | undefined>()
   let refreshQueued = false
@@ -49,25 +64,47 @@ export default defineBackground(() => {
     void enqueue(async () => {
       refreshQueued = false
       const moved = new Set(changes.members)
+      const pages = new Set(changes.pages)
       const navigated = navigations
       navigations = new Map()
       const revoke = [...changes.revoked, ...moved]
       changes.members.clear()
       changes.groups.clear()
       changes.revoked.clear()
-      const settings = await preferences.getValue()
-      if (!settings.groupSleepMinutes) return
-      if (revoke.length) await chrome.storage.session.remove(revoke.map(exceptionKey))
-      const tabs = await chrome.tabs.query({ windowType: 'normal' })
-      await trackIdle(settings, tabs, Date.now(), { moved, navigated })
+      changes.pages.clear()
+      try {
+        const settings = await preferences.getValue()
+        if (settings.autoSleep) {
+          await forgetPageTimers(pages)
+        } else if (settings.groupSleepMinutes) {
+          await revokeExceptions(revoke.map(exceptionKey))
+          const tabs = await chrome.tabs.query({ windowType: 'normal' })
+          await trackIdle(settings, tabs, Date.now(), { moved, pages, navigated })
+        }
+      } catch (error) {
+        // Keep invalidations live until a successful refresh. A later event or
+        // alarm retries the batch without spinning during a storage outage.
+        for (const id of revoke) changes.revoked.add(id)
+        for (const id of pages) changes.pages.add(id)
+        for (const id of moved) changes.members.add(id)
+        for (const id of navigated.keys()) changes.members.add(id)
+        if (pages.size || revoke.length) await requireSleepReset()
+        throw error
+      }
     })
   }
+
+  chrome.storage.local.onChanged.addListener((events) => {
+    if (events[resetKey]?.newValue === true) {
+      timerRevision++
+    }
+  })
 
   chrome.storage.session.onChanged.addListener((events) => {
     for (const [key, event] of Object.entries(events)) {
       if (!key.startsWith(exceptionPrefix)) continue
-      if (event.newValue === undefined)
-        changes.revoked.add(Number(key.slice(exceptionPrefix.length)))
+      // A null marker revokes just as immediately as a successful deletion.
+      if (event.newValue == null) changes.revoked.add(Number(key.slice(exceptionPrefix.length)))
       refreshTimers()
     }
   })
@@ -102,8 +139,10 @@ export default defineBackground(() => {
 
   chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name !== sleepAlarm) return
+    if (changes.revoked.size || changes.pages.size || changes.members.size) refreshTimers()
     const revision = timerRevision
     void enqueue(async () => {
+      await recoverSleepSession()
       const settings = await preferences.getValue()
       if ((settings.autoSleep || settings.groupSleepMinutes) && revision === timerRevision) {
         await sleepTabs(
@@ -139,12 +178,23 @@ export default defineBackground(() => {
       }
     })
   }
-  chrome.tabs.onCreated.addListener(queueMatches)
+  chrome.tabs.onCreated.addListener((tab) => {
+    if (tab.groupId >= 0) {
+      changes.groups.add(tab.groupId)
+      refreshTimers()
+    } else queueMatches(tab)
+  })
   function membershipChanged(id: number) {
     changes.members.add(id)
     refreshTimers()
   }
   chrome.tabs.onUpdated.addListener((id, change, tab) => {
+    // Both sleep modes must invalidate a pending discard even on reload,
+    // when the tab ID, URL and last activation can all stay the same.
+    if (change.url || change.status === 'loading') {
+      changes.pages.add(id)
+      refreshTimers()
+    }
     if (change.groupId !== undefined) {
       if (change.groupId >= 0) changes.groups.add(change.groupId)
       membershipChanged(id)

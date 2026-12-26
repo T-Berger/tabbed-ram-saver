@@ -6,6 +6,7 @@ import {
   exceptionKey,
   exceptionPrefix,
   readExceptions,
+  revokeExceptions,
 } from '@/platform/sleepExceptions'
 import type { Settings } from '@/platform/storage'
 import { sleepBlocker, type IdleTimes } from '@/policy'
@@ -97,7 +98,7 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
     setError(false)
     try {
       if (allowed.length) {
-        await chrome.storage.session.remove(allowed.map(exceptionKey))
+        await revokeExceptions(allowed.map(exceptionKey))
       } else {
         await allowOnce(active, blocked)
       }
@@ -118,10 +119,10 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
 
   return (
     <footer>
-      {warning.count ? (
+      {warning.count || warning.readError ? (
         <span className="warning-summary" role="status" aria-label="Automatic grouping warning">
           <TriangleAlert size={16} aria-hidden="true" />
-          Group details not saved
+          {warning.count ? 'Group details not saved' : 'Group warnings unavailable'}
         </span>
       ) : (
         summary
@@ -137,6 +138,14 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
       </button>
       <dialog ref={dialog} aria-labelledby="sleep-details">
         <h2 id="sleep-details">Sleep details</h2>
+        {warning.readError && (
+          <div className="group-warning">
+            <p role="alert">Could not load group warnings.</p>
+            <button type="button" className="details" onClick={warning.retry}>
+              Retry
+            </button>
+          </div>
+        )}
         {warning.count > 0 && (
           <div className="group-warning">
             <strong>

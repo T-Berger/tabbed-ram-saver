@@ -28,7 +28,7 @@ The setting starts off. Only matching groups that Tabbed manages in this session
 
 ## Save memory
 
-**Auto-sleep** starts off on fresh installs. Turn it on and confirm the warning to use the 30-minute timer. Updating from 0.1.0 or 0.1.1 turns Auto-sleep off once because those versions did not record explicit consent separately. The update keeps the delay, grouping settings and protected sites. Choose a delay from 5 minutes to 4 hours in the popup. About once a minute, the worker checks eligible background tabs in all normal windows. Timing starts at the first check that finds a tab eligible and restarts if the tab becomes active. Checks can run late, especially when the computer sleeps. Turning auto-sleep off clears the timers.
+**Auto-sleep** starts off on fresh installs. Turn it on and confirm the warning to use the 30-minute timer. Updating from 0.1.0 or 0.1.1 turns Auto-sleep off once because those versions did not record explicit consent separately. The update keeps the delay, grouping settings and protected sites. Choose a delay from 5 minutes to 4 hours in the popup. About once a minute, the worker checks eligible background tabs in all normal windows. Timing starts at the first check that finds a tab eligible and restarts on activation, navigation or reload. Each new page gets the full delay. Other tabs keep their own timers. Checks can run late, especially when the computer sleeps. Turning auto-sleep off clears the timers.
 
 **Sleep** shows the number of eligible tabs in this window. It skips the delay. Chrome unloads the pages and leaves their tabs in place. Select a tab to reload it. The **asleep** count includes any discarded tabs in the window, including those Chrome put to sleep on its own. Actual memory savings depend on the pages.
 
@@ -40,7 +40,7 @@ Tabbed skips active, selected, pinned, audible, split-view, private, loading, al
 
 Open [**Sleep details**](docs/sleep-details.png) for counts of running timers and reasons tabs were skipped. **Auto-discard disabled** means Chrome has marked a tab to stay loaded. Waiting longer won’t start its timer.
 
-If you want to test on disposable pages, open a tab in a matching group created by Tabbed this session. With grouped sleep enabled, **Sleep details → Allow once** starts a timer for just the otherwise eligible background tabs shown for that group. **Revoke exception** cancels it. The exception starts off, never changes Chrome’s settings and does not apply to manual sleep, all-sites sleep, new tabs or other groups. It expires on sleep, activation, navigation, leaving the group, changing the timer or ending the session. All other protections still apply. Reloading a sleeping tab can erase unsaved edits.
+If you want to test on disposable pages, open a tab in a matching group created by Tabbed this session. With grouped sleep enabled, **Sleep details → Allow once** starts a timer for just the otherwise eligible background tabs shown for that group. **Revoke exception** cancels it. The exception starts off, never changes Chrome’s settings and does not apply to manual sleep, all-sites sleep, new tabs or other groups. It expires on sleep, activation, navigation, reload, leaving the group, changing the timer or ending the session. All other protections still apply. Reloading a sleeping tab can erase unsaved edits.
 
 ## Group tabs
 
@@ -51,12 +51,14 @@ Choose **By website** or **By exact URL** below **Auto-group**. The manual butto
 - **Auto-group** starts off. Enable it to group matches as pages load. Selecting a grouped sleep delay also enables it. Each window is handled separately.
 - New groups need at least two matching tabs. The extension skips pinned, private, split-view and non-web tabs. It never pulls a tab out of an existing group. It can extend its own matching groups within the same browser session. It leaves groups you created, renamed, recolored or shared alone. After a browser or extension restart, it treats existing groups as yours.
 - If Chrome creates a group but Tabbed cannot save its details, the group stays in Chrome. The grouped sleep timer skips it. Manual sleep and all-sites sleep still follow their usual rules.
-- For automatic grouping, [**Group details not saved**](docs/group-warning.png) appears in the affected window. Open **Sleep details** for the current number of affected tabs. To retry, ungroup them in Chrome and use **Group by site** or **Group by URL**. **Dismiss warning** hides the message without changing the group. Manual grouping reports partial success directly in the popup.
+- For automatic grouping, [**Group details not saved**](docs/group-warning.png) appears in the affected window. Open **Sleep details** for the current number of affected tabs. To retry, ungroup them in Chrome and use **Group by site** or **Group by URL**. **Dismiss warning** hides the message without changing the group. If Tabbed cannot read the warnings, it retries once. Open **Sleep details** and choose **Retry** if the error persists. Manual grouping reports partial success directly in the popup.
 - Changing the matching mode leaves existing groups in place. To regroup them, turn off **Auto-group**, ungroup them in Chrome, then choose a mode and click the matching group button.
 
 ## Local data and permissions
 
 The extension uses no content scripts, host permissions, analytics or remote services. Chrome handles page reloads and any browser syncing of your native tab groups.
+
+For **Allow once**, Tabbed keeps a random value and a hash of that value, the tab and group IDs, last activation time and URL in Chrome’s session storage. This lets a restarted worker reject stale exceptions without saving full URLs. If Chrome cannot save a revocation or timer reset, Tabbed sets a local recovery flag. It clears uncertain timers and exceptions before resuming automatic sleep. The flag contains no page or tab information.
 
 | Permission  | Purpose                                                                                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

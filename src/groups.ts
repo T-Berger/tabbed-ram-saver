@@ -133,10 +133,17 @@ function watchGrouping() {
   const tabs = new Set<number>()
   const groups = new Set<number>()
   const expected = new Map<number, GroupRecord>()
+  // A tab joining an existing group may be missing from the pending member query.
+  // Keep joins separate from edits so our own new groups can still be claimed.
+  const joinedGroups = new Set<number>()
+  function joined({ groupId }: { groupId?: number }) {
+    if (groupId !== undefined && groupId >= 0) joinedGroups.add(groupId)
+  }
   function moved(id: number) {
     tabs.add(id)
   }
   function updated(id: number, change: chrome.tabs.OnUpdatedInfo) {
+    joined(change)
     if (
       change.groupId !== undefined ||
       change.url ||
@@ -153,6 +160,7 @@ function watchGrouping() {
     const record = expected.get(group.id)
     if (!record || groupEdited(group, record)) groups.add(group.id)
   }
+  chrome.tabs.onCreated.addListener(joined)
   chrome.tabs.onUpdated.addListener(updated)
   chrome.tabs.onRemoved.addListener(moved)
   chrome.tabs.onDetached.addListener(moved)
@@ -162,7 +170,9 @@ function watchGrouping() {
     tabs,
     groups,
     expected,
+    joinedGroups,
     stop() {
+      chrome.tabs.onCreated.removeListener(joined)
       chrome.tabs.onUpdated.removeListener(updated)
       chrome.tabs.onRemoved.removeListener(moved)
       chrome.tabs.onDetached.removeListener(moved)
@@ -292,6 +302,7 @@ async function applyGroups(
         ])
         if (
           edits.groups.has(group.id) ||
+          edits.joinedGroups.has(group.id) ||
           tabIds.some((id) => edits.tabs.has(id)) ||
           group.shared ||
           group.windowId !== windowId ||

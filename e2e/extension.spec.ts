@@ -1,49 +1,5 @@
-import { chromium, expect, test as base, type Page, type Worker } from '@playwright/test'
-import { resolve } from 'node:path'
-
-const test = base.extend<{ extension: { popup: Page; worker: Worker } }>({
-  extension: async ({ browserName }, runTest) => {
-    const dir = resolve('dist')
-    const browser = await chromium.launchPersistentContext('', {
-      channel: browserName,
-      headless: true,
-      args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
-    })
-    try {
-      const worker = browser.serviceWorkers()[0] ?? (await browser.waitForEvent('serviceworker'))
-      await browser.route(/^https:/, (route) =>
-        route.fulfill({
-          contentType: 'text/html',
-          body: '<title>Test page</title><body>Awake</body>',
-        }),
-      )
-      const popup = browser.pages()[0] ?? (await browser.newPage())
-      await popup.goto('chrome-extension://' + new URL(worker.url()).host + '/popup.html')
-      const name = 'Tabbed – RAM Saver'
-      await expect(popup).toHaveTitle(name)
-      await expect(popup.getByRole('heading', { name, exact: true })).toBeVisible()
-      await runTest({ popup, worker })
-    } finally {
-      await browser.close()
-    }
-  },
-})
-
-async function openTab(page: Page, url: string, pinned = false) {
-  const id = await page.evaluate(async (opts) => (await chrome.tabs.create(opts)).id!, {
-    url,
-    pinned,
-    active: false,
-  })
-  await expect
-    .poll(() => page.evaluate(async (id) => (await chrome.tabs.get(id)).status, id))
-    .toBe('complete')
-  return id
-}
-
-function groupOf(page: Page, id: number) {
-  return page.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, id)
-}
+import { expect, type Page, type Worker } from '@playwright/test'
+import { test, openTab, groupOf, groupThenSleep, groupedTimers, checkAt } from './fixtures'
 
 test('the toolbar popup fits and sleeps only eligible tabs, which reload on activation', async ({
   extension: { popup },
@@ -720,50 +676,6 @@ test('protection added while the final tab lookup is pending prevents a manual d
     false,
   )
 })
-
-async function groupThenSleep(popup: Page, minutes = 1) {
-  const delay = popup.getByLabel('Then sleep grouped tabs')
-  await delay.selectOption(String(minutes))
-  await popup.getByRole('button', { name: 'Group then sleep', exact: true }).click()
-  await expect(delay).toHaveValue(String(minutes))
-  await expect(popup.getByRole('switch', { name: 'Auto-group' })).toBeChecked()
-  await expect(popup.getByRole('switch', { name: 'Auto-sleep' })).not.toBeChecked()
-}
-
-async function groupedTimers(popup: Page) {
-  return popup.evaluate(async () => {
-    const { idleSince } = await chrome.storage.session.get<{ idleSince?: Record<string, number> }>(
-      'idleSince',
-    )
-    return Object.keys(idleSince ?? {})
-      .map(Number)
-      .sort((a, b) => a - b)
-  })
-}
-
-async function checkAt(popup: Page, worker: Worker, time: number) {
-  await worker.evaluate((time) => {
-    Date.now = () => time
-  }, time)
-  await popup.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        function seen(alarm: chrome.alarms.Alarm) {
-          if (alarm.name !== 'check-idle-tabs') return
-          chrome.alarms.onAlarm.removeListener(seen)
-          resolve()
-        }
-        chrome.alarms.onAlarm.addListener(seen)
-        void chrome.alarms.create('check-idle-tabs', { when: Date.now() + 100 })
-      }),
-  )
-  // The grouping action shares the worker queue. Waiting for its response
-  // ensures the alarm has finished, including scans that skipped every tab.
-  await popup.evaluate(async () => {
-    const win = await chrome.windows.getCurrent()
-    await chrome.runtime.sendMessage({ action: 'group', windowId: win.id })
-  })
-}
 
 test('group then sleep times existing exact matches, leaves unrelated tabs awake and follows new matches', async ({
   extension: { popup, worker },

@@ -1,9 +1,29 @@
 import { managedMatches, stillMatches } from './groups'
 import { preferences, type Settings } from './platform/storage'
-import { clearExceptions, exceptionKey, readExceptions } from './platform/sleepExceptions'
+import {
+  clearExceptions,
+  exceptionKey,
+  readExceptions,
+  requireSleepReset,
+  resetKey,
+  revokeExceptions,
+  sleepResetPending,
+} from './platform/sleepExceptions'
 import { canSleep, matchKey, observeIdle, resetInterruptedTimers, type IdleTimes } from './policy'
 
 export const sleepAlarm = 'check-idle-tabs'
+
+async function clearSleepSession() {
+  await chrome.storage.session.remove(['idleSince', 'idleGroups'])
+  await clearExceptions()
+  await chrome.storage.local.remove(resetKey)
+}
+
+// Never resume a session with uncertain timers or one-time permissions.
+// Keep the marker until both cleanups have succeeded.
+export async function recoverSleepSession() {
+  if (await sleepResetPending()) await clearSleepSession()
+}
 
 export function sameTimer(a: Settings, b: Settings) {
   if (a.groupSleepMinutes || b.groupSleepMinutes) {
@@ -15,13 +35,33 @@ export function sameTimer(a: Settings, b: Settings) {
 export async function scheduleSleep(settings: Settings, reset = false) {
   const enabled = settings.autoSleep || settings.groupSleepMinutes > 0
   if (reset || !enabled) {
-    await chrome.alarms.clear(sleepAlarm)
-    await chrome.storage.session.remove(['idleSince', 'idleGroups'])
-    await clearExceptions()
+    try {
+      await clearSleepSession()
+    } catch {
+      // The next alarm must retry cleanup before applying the new delay.
+      await requireSleepReset()
+    }
   }
-  if (enabled && !(await chrome.alarms.get(sleepAlarm))) {
+  if (!enabled) {
+    await chrome.alarms.clear(sleepAlarm)
+  } else if (reset || !(await chrome.alarms.get(sleepAlarm))) {
     await chrome.alarms.create(sleepAlarm, { periodInMinutes: 1 })
   }
+}
+
+// All-sites mode samples eligibility on its normal alarm. Forget the previous
+// page immediately, without rescanning every window on each page load.
+export async function forgetPageTimers(pages: Set<number>) {
+  if (!pages.size) return
+  const { idleSince } = await chrome.storage.session.get<{ idleSince?: IdleTimes }>('idleSince')
+  if (!idleSince) return
+  let changed = false
+  for (const id of pages) {
+    if (idleSince[id] === undefined) continue
+    delete idleSince[id]
+    changed = true
+  }
+  if (changed) await chrome.storage.session.set({ idleSince })
 }
 
 // Track a grouped tab only after grouping succeeds. A previous group or the
@@ -30,7 +70,11 @@ export async function trackIdle(
   settings: Settings,
   tabs: chrome.tabs.Tab[],
   now: number,
-  interruptions?: { moved: Set<number>; navigated: ReadonlyMap<number, string | undefined> },
+  interruptions?: {
+    moved: Set<number>
+    pages: Set<number>
+    navigated: ReadonlyMap<number, string | undefined>
+  },
 ) {
   const grouped = settings.groupSleepMinutes > 0
   const matches = grouped ? await managedMatches(tabs, settings.mode) : undefined
@@ -39,12 +83,12 @@ export async function trackIdle(
     idleGroups: Record<number, number>
   }>({ idleSince: {}, idleGroups: {} })
   if (grouped && interruptions) {
-    const { moved, navigated } = interruptions
+    const { moved, pages, navigated } = interruptions
+    for (const id of pages) delete idleSince[id]
     // New pages get a fresh delay. Reset their siblings only if the
     // configured match broke, including after a quick navigation back.
     for (const tab of tabs) {
       if (tab.id === undefined || !navigated.has(tab.id)) continue
-      delete idleSince[tab.id]
       if (settings.mode === 'page' || navigated.get(tab.id) !== matchKey(tab.url, 'site'))
         moved.add(tab.id)
     }
@@ -88,7 +132,7 @@ export async function sleepTabs(
   settings: Settings,
   currentProtections: () => readonly string[] | null,
   windowId?: number,
-  changes?: { groups: Set<number>; members: Set<number>; revoked: Set<number> },
+  changes?: { groups: Set<number>; members: Set<number>; revoked: Set<number>; pages: Set<number> },
 ) {
   const tabs = await chrome.tabs.query({
     windowType: 'normal',
@@ -139,6 +183,7 @@ export async function sleepTabs(
       if (
         current.windowId !== tab.windowId ||
         current.url !== tab.url ||
+        changes?.pages.has(tab.id) ||
         (grouped && (current.groupId !== tab.groupId || groupChanged(tab.groupId))) ||
         (grouped && changes?.revoked.has(tab.id)) ||
         (since !== undefined && current.lastAccessed > since) ||
@@ -149,7 +194,7 @@ export async function sleepTabs(
       if (result?.discarded) {
         changed++
         if (grouped && result.id !== undefined) membership.set(result.id, tab.groupId)
-        if (exceptions?.has(tab.id)) await chrome.storage.session.remove(exceptionKey(tab.id))
+        if (exceptions?.has(tab.id)) await revokeExceptions([exceptionKey(tab.id)])
       } else failed++
     } catch {
       failed++

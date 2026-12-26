@@ -5,25 +5,74 @@ import { sleepBlocker } from '../policy'
 // Never change Chrome's per-tab autoDiscardable flag.
 export const exceptionPrefix = 'sleep-once-'
 export const exceptionKey = (tabId: number) => exceptionPrefix + tabId
+export const resetKey = 'resetSleepSession'
+
+// If session storage cannot record an invalidation at all, leave one bit
+// outside it. A same-URL reload can otherwise look identical after eviction.
+export function requireSleepReset() {
+  return chrome.storage.local.set({ [resetKey]: true })
+}
+
+export async function sleepResetPending() {
+  return (await chrome.storage.local.get(resetKey))[resetKey] === true
+}
+
+// A worker can be stopped between a failed cleanup and the next alarm.
+// Validate the activation and page again without storing the URL itself.
+type Grant = { nonce: string; fingerprint: string }
+
+async function fingerprint(tab: chrome.tabs.Tab, nonce: string) {
+  const data = JSON.stringify([nonce, tab.id, tab.groupId, tab.lastAccessed, tab.url])
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data))
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+}
 
 export async function readExceptions(tabs: chrome.tabs.Tab[]) {
-  const members = tabs.filter((t) => t.id !== undefined && t.groupId >= 0)
-  const saved = await chrome.storage.session.get<Record<string, number>>(
+  const members = tabs.filter(
+    (t) => t.id !== undefined && t.groupId >= 0 && t.autoDiscardable === false,
+  )
+  const allowed = new Set<number>()
+  if (!members.length) return allowed
+  const saved = await chrome.storage.session.get<Record<string, Grant | null>>(
     members.map((t) => exceptionKey(t.id!)),
   )
-  return new Set(members.filter((t) => saved[exceptionKey(t.id!)] === t.groupId).map((t) => t.id!))
+  await Promise.all(
+    members.map(async (tab) => {
+      const grant = saved[exceptionKey(tab.id!)]
+      if (grant?.nonce && grant.fingerprint === (await fingerprint(tab, grant.nonce)))
+        allowed.add(tab.id!)
+    }),
+  )
+  return allowed
+}
+
+export async function revokeExceptions(keys: string[]) {
+  if (!keys.length) return
+  const session = chrome.storage.session
+  try {
+    await session.remove(keys)
+  } catch {
+    // Invalidate even if deletion is unavailable. A failed cleanup after
+    // this write leaves only inert entries, including across worker restarts.
+    try {
+      await session.set(Object.fromEntries(keys.map((key) => [key, null])))
+    } catch (error) {
+      await requireSleepReset()
+      throw error
+    }
+    await session.remove(keys).catch(() => {})
+  }
 }
 
 export async function clearExceptions() {
   const keys = await chrome.storage.session.getKeys()
-  await chrome.storage.session.remove(keys.filter((key) => key.startsWith(exceptionPrefix)))
+  await revokeExceptions(keys.filter((key) => key.startsWith(exceptionPrefix)))
 }
 
 // Never transfer a click to a different document with the same tab ID.
-// Compare URLs only in memory and guard the storage write against tab events.
+// Guard both the asynchronous fingerprint and storage write against tab events.
 export async function allowOnce(active: chrome.tabs.Tab, targets: chrome.tabs.Tab[]) {
   const { groupId, windowId } = active
-  const entries = targets.map((tab) => [exceptionKey(tab.id!), groupId] as const)
   let interrupted = false
   function updated(id: number, change: chrome.tabs.OnUpdatedInfo) {
     if (
@@ -57,11 +106,20 @@ export async function allowOnce(active: chrome.tabs.Tab, targets: chrome.tabs.Ta
   }
   chrome.tabs.onUpdated.addListener(updated)
   try {
+    const entries = await Promise.all(
+      targets.map(async (tab) => {
+        const nonce = crypto.randomUUID()
+        return [
+          exceptionKey(tab.id!),
+          { nonce, fingerprint: await fingerprint(tab, nonce) },
+        ] as const
+      }),
+    )
     if (!(await matches())) throw new Error('Tabs changed')
     await chrome.storage.session.set(Object.fromEntries(entries))
     if (!(await matches())) throw new Error('Tabs changed')
   } catch (error) {
-    await chrome.storage.session.remove(entries.map(([key]) => key))
+    await revokeExceptions(targets.map((tab) => exceptionKey(tab.id!)))
     throw error
   } finally {
     chrome.tabs.onUpdated.removeListener(updated)
