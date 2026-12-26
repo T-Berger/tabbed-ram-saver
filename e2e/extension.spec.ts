@@ -461,9 +461,10 @@ for (const change of ['disable', 'restart', 'protect', 'manual protection'] as c
     'a change during sleep takes effect before the next request — ' + change,
     async ({ extension: { popup, worker } }) => {
       const manual = change === 'manual protection'
-      const ids = await Promise.all(
-        Array.from({ length: 10 }, (_, i) => openTab(popup, 'https://item.test/' + i)),
-      )
+      // These must all be loaded before the sleep operation starts. A burst
+      // of inactive windows can leave tabs unloaded under memory pressure.
+      const ids: number[] = []
+      for (let i = 0; i < 10; i++) ids.push(await openTab(popup, 'https://item.test/' + i))
       if (!manual) {
         await popup.getByRole('switch', { name: 'Auto-sleep' }).click()
         await popup.getByRole('button', { name: 'Turn on Auto-sleep', exact: true }).click()
