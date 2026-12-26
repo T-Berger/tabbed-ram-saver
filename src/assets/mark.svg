@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- The gap between the tabs is one pixel at Chrome's 16px toolbar size. -->
+  <path fill="#9684f4" d="M13 8Q16 0 24 0H52Q64 0 64 12V40Q64 49 56 51V24Q56 8 40 8Z"/>
+  <rect y="12" width="52" height="52" rx="12" fill="#7556f1"/>
+  <path fill="#fff" d="M24 21a17 17 0 1 0 19 19A14.4 14.4 0 0 1 24 21Z"/>
+  <path fill="#fff" d="M37 18q.6 6.4 7 7-6.4.6-7 7-.6-6.4-7-7 6.4-.6 7-7"/>
+</svg>

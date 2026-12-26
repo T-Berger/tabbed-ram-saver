@@ -1,0 +1,180 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  allowOnce,
+  exceptionKey,
+  exceptionPrefix,
+  readExceptions,
+} from '@/platform/sleepExceptions'
+import type { Settings } from '@/platform/storage'
+import { sleepBlocker, type IdleTimes } from '@/policy'
+import { Button } from './ui/button'
+
+interface Timers {
+  idleSince?: IdleTimes
+  idleGroups?: Record<number, number>
+}
+
+function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
+  const [snapshot, setSnapshot] = useState<{ timers: Timers; allowed: Set<number> }>()
+  useEffect(() => {
+    if (!grouped) {
+      setSnapshot(undefined)
+      return
+    }
+    let revision = 0
+    const refresh = async () => {
+      const current = ++revision
+      try {
+        const [timers, allowed] = await Promise.all([
+          chrome.storage.session.get<Timers>(['idleSince', 'idleGroups']),
+          readExceptions(tabs),
+        ])
+        if (revision === current) setSnapshot({ timers, allowed })
+      } catch {
+        if (revision === current) setSnapshot(undefined)
+      }
+    }
+    function onChange(changes: Record<string, chrome.storage.StorageChange>) {
+      if (
+        changes.idleSince ||
+        changes.idleGroups ||
+        Object.keys(changes).some((key) => key.startsWith(exceptionPrefix))
+      )
+        void refresh()
+    }
+    chrome.storage.session.onChanged.addListener(onChange)
+    void refresh()
+    return () => {
+      revision++
+      chrome.storage.session.onChanged.removeListener(onChange)
+    }
+  }, [grouped, tabs])
+  return grouped ? snapshot : undefined
+}
+
+export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; settings: Settings }) {
+  const [error, setError] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const grouped = settings.groupSleepMinutes > 0
+  const snapshot = useGroupTimers(tabs, grouped)
+  const active = tabs.find((tab) => tab.active)
+  const reasons = new Map<string, number>()
+  let running = 0
+  const blocked: chrome.tabs.Tab[] = []
+  const allowed: number[] = []
+  for (const tab of tabs) {
+    const { id, groupId } = tab
+    const matched =
+      id !== undefined && groupId >= 0 && snapshot?.timers.idleGroups?.[id] === groupId
+    let reason: string | undefined = sleepBlocker(
+      tab,
+      settings.protectedHosts,
+      matched ? snapshot?.allowed : undefined,
+    )
+    if (matched && active?.groupId === groupId) {
+      if (snapshot?.allowed.has(id)) allowed.push(id)
+      else if (reason === 'Auto-discard disabled') blocked.push(tab)
+    }
+    if (!reason && grouped) {
+      if (groupId < 0) reason = 'Ungrouped'
+      else if (!snapshot) reason = 'Checking group timers'
+      else if (matched && snapshot.timers.idleSince?.[id] !== undefined) {
+        running++
+        reason = 'Grouped timer running'
+      } else reason = 'No matching Tabbed group timer'
+    }
+    const label = reason ?? 'Ready for manual sleep'
+    reasons.set(label, 1 + (reasons.get(label) ?? 0))
+  }
+
+  async function changeException() {
+    if (!active || saving) return
+    setSaving(true)
+    setError(false)
+    try {
+      if (allowed.length) {
+        await chrome.storage.session.remove(allowed.map(exceptionKey))
+      } else {
+        await allowOnce(active, blocked)
+      }
+    } catch {
+      setError(true)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const summary = !grouped
+    ? 'Active, pinned & audible tabs stay awake.'
+    : running
+      ? running + (running === 1 ? ' grouped timer running' : ' grouped timers running')
+      : reasons.has('Auto-discard disabled')
+        ? 'Auto-discard is off for some tabs'
+        : 'No grouped timers running'
+
+  return (
+    <footer>
+      {summary}
+      <button
+        className="details"
+        onClick={() => {
+          setError(false)
+          dialog.current?.showModal()
+        }}
+      >
+        Sleep details
+      </button>
+      <dialog ref={dialog} aria-labelledby="sleep-details">
+        <h2 id="sleep-details">Sleep details</h2>
+        <p>Tabs in this window</p>
+        <dl>
+          {Array.from(reasons, ([label, count]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{count}</dd>
+            </div>
+          ))}
+        </dl>
+        {reasons.has('No matching Tabbed group timer') && (
+          <p>
+            Only matching groups created by Tabbed this session qualify. Renamed or shared groups
+            stay awake.
+          </p>
+        )}
+        {allowed.length ? (
+          <p>
+            One-time sleep allowed for {allowed.length} {allowed.length === 1 ? 'tab' : 'tabs'} in
+            this group. Chrome settings are unchanged.
+          </p>
+        ) : blocked.length ? (
+          <p>
+            Chrome has auto-discard off. Allow the grouped timer to sleep {blocked.length}{' '}
+            background {blocked.length === 1 ? 'tab' : 'tabs'} in this group once? Reloading can
+            erase unsaved edits.
+          </p>
+        ) : (
+          reasons.has('Auto-discard disabled') && (
+            <p>
+              Chrome reports auto-discard is off.{' '}
+              {grouped
+                ? 'Open a tab in a matching Tabbed group to allow one-time sleep for its background tabs.'
+                : 'One-time exceptions are available only with grouped sleep enabled.'}
+            </p>
+          )
+        )}
+        {error && <p role="alert">Could not update this group. Reopen Tabbed and try again.</p>}
+        <div className="actions">
+          <Button variant="secondary" onClick={() => dialog.current?.close()}>
+            Done
+          </Button>
+          {(allowed.length > 0 || blocked.length > 0) && (
+            <Button disabled={saving} onClick={changeException}>
+              {allowed.length ? 'Revoke exception' : 'Allow once'}
+            </Button>
+          )}
+        </div>
+      </dialog>
+    </footer>
+  )
+}

@@ -1,0 +1,88 @@
+# Tabbed – RAM Saver
+
+Free up memory by putting background tabs to sleep. Gather matching tabs in native Chrome groups, without closing any of them.
+
+![Tabbed – RAM Saver showing five sleeping tabs in a window of ten tabs](docs/popup.png)
+
+See the [dark theme](docs/dark.png), [fresh install](docs/empty.png) and [protected sites editor](docs/sites.png).
+
+## Install in Chrome 140 or newer
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select the **dist** directory in this project. If someone gave you the ZIP instead, extract it and select the folder containing `manifest.json`.
+3. Pin **Tabbed – RAM Saver** from the Extensions menu. After rebuilding, use **Reload** on the extensions page.
+
+## Group then sleep
+
+1. Choose **By website** or **By exact URL** under **Auto-group**.
+2. Open **Then sleep grouped tabs** and choose a delay from **After 1 minute** to **After 4 hours**. Confirm **Group then sleep**. This turns on Auto-group, groups existing matches in each normal window and follows new matches.
+3. Keep working in the active tab. The timer starts when Tabbed sees an eligible background tab in a matching group. Returning to the tab or leaving and rejoining the group resets its timer. If a pair breaks up or stops matching, both tabs need a fresh delay when they match again. In website mode, navigating within the same host resets only the page that changed. Chrome can run alarm checks late.
+
+| Light                                                    | Dark                                                     |
+| -------------------------------------------------------- | -------------------------------------------------------- |
+| ![Grouped sleep set to one minute](docs/group-sleep.png) | ![Grouped sleep in dark mode](docs/group-sleep-dark.png) |
+
+The setting starts off. Only matching groups that Tabbed manages in this session qualify. At least two matching tabs must remain together. Ungrouped tabs, your own groups and renamed, recolored or shared groups are excluded. **Keep awake** still applies. Save drafts before enabling either timer.
+
+**Then sleep grouped tabs** and **Auto-sleep all sites** replace each other. Setting the grouped delay to **Off** keeps grouping on. Turning off Auto-group cancels pending automatic groups and stops grouped sleep. Chrome can still finish a request it has already received. The manual **Sleep** button still applies to all eligible background tabs in the current window.
+
+## Save memory
+
+**Auto-sleep** starts off on fresh installs. Turn it on and confirm the warning to use the 30-minute timer. Updating from 0.1.0 or 0.1.1 turns Auto-sleep off once because those versions did not record explicit consent separately. The update keeps the delay, grouping settings and protected sites. Choose a delay from 5 minutes to 4 hours in the popup. About once a minute, the worker checks eligible background tabs in all normal windows. Timing starts at the first check that finds a tab eligible and restarts if the tab becomes active. Checks can run late, especially when the computer sleeps. Turning auto-sleep off clears the timers.
+
+**Sleep** shows the number of eligible tabs in this window. It skips the delay. Chrome unloads the pages and leaves their tabs in place. Select a tab to reload it. The **asleep** count includes any discarded tabs in the window, including those Chrome put to sleep on its own. Actual memory savings depend on the pages.
+
+**Save edits before sleeping tabs.** Reloading can lose unsaved work. Tabbed cannot inspect forms, calls or pending uploads. Use **Keep awake** for sites with drafts, meetings or other ongoing work. It suggests the current host and also accepts a web address. Check the preview before adding the site. Only the host and non-default port are saved from a URL. An explicit port on a bare hostname is kept. If an earlier version dropped a nonstandard port, add the full web address again and check the preview. Add subdomains separately. Changes to this list apply to upcoming sleep requests. A request Chrome has already started can still finish. These exceptions apply to Tabbed. Chrome and other extensions can still manage those tabs.
+
+Tabbed skips active, selected, pinned, audible, split-view, private, loading, already discarded and non-web tabs when sleeping. It respects Chrome's per-tab auto-discard setting by default.
+
+### Why is a tab still awake?
+
+Open [**Sleep details**](docs/sleep-details.png) for counts of running timers and reasons tabs were skipped. **Auto-discard disabled** means Chrome has marked a tab to stay loaded. Waiting longer won’t start its timer.
+
+If you want to test on disposable pages, open a tab in a matching group created by Tabbed this session. With grouped sleep enabled, **Sleep details → Allow once** starts a timer for just the otherwise eligible background tabs shown for that group. **Revoke exception** cancels it. The exception starts off, never changes Chrome’s settings and does not apply to manual sleep, all-sites sleep, new tabs or other groups. It expires on sleep, activation, navigation, leaving the group, changing the timer or ending the session. All other protections still apply. Reloading a sleeping tab can erase unsaved edits.
+
+## Group tabs
+
+Choose **By website** or **By exact URL** below **Auto-group**. The manual button changes to **Group by site** or **Group by URL**. It groups existing matches in the current window even with Auto-group off.
+
+- **By website** matches the host and non-default port, so two pages on `docs.example.com` match each other. Subdomains stay separate.
+- **By exact URL** compares the complete browser URL, including its query and fragment. Groups are named after the host so the label does not expose a path or query.
+- **Auto-group** starts off. Enable it to group matches as pages load. Selecting a grouped sleep delay also enables it. Each window is handled separately.
+- New groups need at least two matching tabs. The extension skips pinned, private, split-view and non-web tabs. It never pulls a tab out of an existing group. It can extend its own matching groups within the same browser session. It leaves groups you created, renamed, recolored or shared alone. After a browser or extension restart, it treats existing groups as yours.
+- For manual grouping, if Chrome groups tabs but cannot save their name, color or ownership details, the popup reports the grouped count and the affected count separately. The group stays in Chrome and Tabbed leaves it alone.
+- Changing the matching mode leaves existing groups in place. To regroup them, turn off **Auto-group**, ungroup them in Chrome, then choose a mode and click the matching group button.
+
+## Local data and permissions
+
+The extension uses no content scripts, host permissions, analytics or remote services. Chrome handles page reloads and any browser syncing of your native tab groups.
+
+| Permission  | Purpose                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tabs`      | Read tab URLs and states, match pages and discard eligible tabs.                                                                                               |
+| `tabGroups` | Inspect group membership and labels, then name and color new groups.                                                                                           |
+| `alarms`    | Schedule inactivity checks for the selected sleep mode.                                                                                                        |
+| `storage`   | Keep settings and protected hosts on this device. Session storage holds tab and group IDs, idle times, group labels and colors, and one-time exceptions by ID. |
+
+## Development
+
+Generated from the local extension factory with the popup, background and storage modules. The source uses WXT, React and TypeScript. Use Node.js 22.13 or newer.
+
+```sh
+npm ci
+npm audit
+npx playwright install chromium --no-shell
+npm run check:all
+```
+
+The full check verifies formatting, lints, runs the unit tests, type-checks, builds the ZIP, checks permissions and tests the extracted archive in a clean Chromium profile. The tests use intercepted web pages. A real-time Playwright test waits for Chrome’s one-minute alarm to sleep a newly grouped pair. The other timing tests advance the disposable worker's clock to exercise exact boundaries.
+
+- `npm run dev` launches a disposable Chromium profile through Playwright. WXT can close and reopen it.
+- `npm run watch` rebuilds the extension without opening a browser.
+- `node scripts/screenshots.mjs` captures both themes and the site editor from the built extension in a disposable profile.
+- `node scripts/icons.mjs` renders the [tab and moon mark](src/assets/mark.svg) at 16, 32, 48 and 128 pixels.
+- `npm run build` writes the Chrome ZIP to `.output/` and extracts the verified package into `dist/`.
+
+The WXT development runner uses the same Chromium dependency as the tests. This project does not need the optional `web-ext` launcher. The npm override for `linkedom@0.18.15` selects `htmlparser2@11.0.0` so WXT’s HTML parser uses the patched `domutils` version in the lockfile. Recheck this override when updating WXT or linkedom. Run `npm audit` after a clean install to check development dependencies too.
+
+See [third-party notices](public/THIRD_PARTY_NOTICES.txt) for attribution.

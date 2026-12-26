@@ -1,0 +1,6 @@
+{
+  "slug": "tabbed-ram-saver",
+  "name": "Tabbed – RAM Saver",
+  "description": "Free memory by putting idle tabs to sleep. Group tabs by site or exact URL without closing them.",
+  "modules": ["popup", "background", "storage"]
+}
