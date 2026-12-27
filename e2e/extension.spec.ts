@@ -1,5 +1,14 @@
 import { expect, type Page, type Worker } from '@playwright/test'
-import { test, openTab, groupOf, groupThenSleep, groupedTimers, checkAt } from './fixtures'
+import {
+  test,
+  openTab,
+  openBlankTab,
+  loadTab,
+  groupOf,
+  groupThenSleep,
+  groupedTimers,
+  checkAt,
+} from './fixtures'
 
 // Load both pages through the fixture first. Passing URLs to windows.create can
 // start their requests before Playwright has attached the test routes.
@@ -276,9 +285,11 @@ test('several pages loading together form just one group for each site', async (
 }) => {
   await popup.getByRole('switch', { name: 'Auto-group' }).click()
   await expect(popup.getByRole('status')).toHaveText('New matches will group as pages load.')
-  const ids = await Promise.all(
-    Array.from({ length: 10 }, (_, i) => openTab(popup, 'https://site' + (i % 2) + '.test/' + i)),
-  )
+  // Give each target its own Playwright page event. Only the navigations
+  // should race, so all ten pages have their routes before any start loading.
+  const ids: number[] = []
+  for (let i = 0; i < 10; i++) ids.push(await openBlankTab(popup))
+  await Promise.all(ids.map((id, i) => loadTab(popup, id, 'https://site' + (i % 2) + '.test/' + i)))
   await expect
     .poll(async () => {
       const groups = await Promise.all(ids.map((id) => groupOf(popup, id)))

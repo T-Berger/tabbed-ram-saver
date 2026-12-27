@@ -30,6 +30,12 @@ export const test = base.extend<{ extension: { popup: Page; worker: Worker } }>(
 })
 
 export async function openTab(page: Page, url: string, pinned = false) {
+  const id = await openBlankTab(page, pinned)
+  await loadTab(page, id, url)
+  return id
+}
+
+export async function openBlankTab(page: Page, pinned = false) {
   // Attach Playwright's routes before starting the background navigation.
   // Creating a tab directly at its URL can race the request interceptor.
   const ready = page.context().waitForEvent('page')
@@ -39,6 +45,10 @@ export async function openTab(page: Page, url: string, pinned = false) {
     active: false,
   })
   await ready
+  return id
+}
+
+export async function loadTab(page: Page, id: number, url: string) {
   await page.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id, url })
   await expect
     .poll(
@@ -52,7 +62,6 @@ export async function openTab(page: Page, url: string, pinned = false) {
       },
     )
     .toEqual([new URL(url).href, 'complete'])
-  return id
 }
 
 export function groupOf(page: Page, id: number) {
