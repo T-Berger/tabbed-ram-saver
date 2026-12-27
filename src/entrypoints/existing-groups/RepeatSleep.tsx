@@ -109,8 +109,19 @@ export function RepeatSleep({ minutes }: { minutes: number }) {
             </>
           )}
           {enrolled > 0 &&
-            (preview.remembered ? (
+            (preview.remembered === enrolled ? (
               <p className="repeat-status">Remembered for restarts</p>
+            ) : preview.remembered !== undefined ? (
+              <>
+                <p className="repeat-status">
+                  {preview.remembered} of {enrolled} {enrolled === 1 ? 'tab' : 'tabs'} remembered
+                  for restarts
+                </p>
+                <p>
+                  Chrome may not restore the other approvals if a group changed or has identical
+                  pages.
+                </p>
+              </>
             ) : (
               <div className="actions">
                 <Button disabled={busy} onClick={remember}>

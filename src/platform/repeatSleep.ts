@@ -148,7 +148,19 @@ export async function previewRepeat() {
   await chrome.runtime.sendMessage({ action: 'repeatReady' }).catch(() => {})
   const { entries, candidates } = await snapshot()
   const saved = await savedRecovery()
-  return { enrolled: Object.keys(entries).length, candidates, remembered: !!saved }
+  // Ambiguous groups can match exact Chrome IDs on extension reload, but
+  // cannot be identified safely when a browser restart assigns new IDs.
+  const remembered = saved?.groups.reduce((count, record) => {
+    if (record.ambiguous) return count
+    return (
+      count +
+      record.approved.filter((index) => {
+        const id = record.members[index]
+        return id !== undefined && entries[id]?.group === record.group
+      }).length
+    )
+  }, 0)
+  return { enrolled: Object.keys(entries).length, candidates, remembered }
 }
 
 async function send(message: RepeatRequest) {
@@ -194,6 +206,7 @@ async function applyNames(targets: LabelTarget[], canceled: (id: number) => bool
       !current ||
       current.window !== target.window ||
       current.host !== target.host ||
+      current.original !== target.original ||
       current.color !== target.color ||
       current.title !== target.title ||
       current.ids.length !== target.ids.length ||
@@ -288,7 +301,11 @@ export async function checkRepeatGroup(group: chrome.tabGroups.TabGroup) {
 export async function repeatMatches(
   tabs: chrome.tabs.Tab[],
   settings: Settings,
-  interruptions?: { moved: Set<number>; navigated: ReadonlyMap<number, string | undefined> },
+  interruptions?: {
+    moved: Set<number>
+    navigated: ReadonlyMap<number, string | undefined>
+    replaced?: boolean
+  },
 ) {
   const entries = await readEntries()
   const ids = new Set<number>()
@@ -324,7 +341,7 @@ export async function repeatMatches(
     }
   }
   if (changed) await save(entries)
-  else if (interruptions?.navigated.size || interruptions?.moved.size)
+  else if (interruptions?.replaced || interruptions?.navigated.size || interruptions?.moved.size)
     await persistRepeat(entries, settings, tabs, current)
   return { ids, groups }
 }
@@ -348,13 +365,18 @@ export async function stillRepeats(tab: chrome.tabs.Tab) {
 
 // Only Chrome's return value from our own discard can carry an approval to a
 // new ID. A generic onReplaced (e.g. prerender) cannot grant permission.
-export async function followDiscard(old: number, result: chrome.tabs.Tab) {
+export async function followDiscard(
+  old: number,
+  result: chrome.tabs.Tab,
+  moved?: ReadonlySet<number>,
+) {
   if (result.id === old) return
   const entries = await readEntries()
   const previous = entries[old]
   if (!previous) return
   delete entries[old]
-  if (result.discarded && result.id !== undefined && sameTab(result, previous))
+  // A move may invalidate the old ID while Chrome is processing the discard.
+  if (!moved?.has(old) && result.discarded && result.id !== undefined && sameTab(result, previous))
     entries[result.id] = previous
   await save(entries)
 }

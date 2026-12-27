@@ -39,7 +39,7 @@ async function reloadExtension(page: Page) {
   return openPopup(context)
 }
 
-async function prepare(context: BrowserContext, host: string) {
+async function enableReload(context: BrowserContext) {
   // A command-line unpacked extension cannot reload without developer mode.
   // This is the disposable test profile, never a user's browser.
   const settings = await context.newPage()
@@ -48,7 +48,48 @@ async function prepare(context: BrowserContext, host: string) {
   if (!(await toggle.isChecked())) await toggle.click()
   await expect(toggle).toBeChecked()
   await settings.close()
+}
 
+test('replacing an unapproved sibling preserves only the approved tab on reload', async ({
+  extension: { popup },
+}) => {
+  await enableReload(popup.context())
+  const first = await openTab(popup, 'https://pair.test/first')
+  const other = await openTab(popup, 'https://pair.test/other')
+  const approved = await popup.evaluate(
+    async ({ first, other }) => {
+      const group = await chrome.tabs.group({ tabIds: [first, other] })
+      await chrome.tabGroups.update(group, { title: 'pair.test' })
+      await chrome.tabs.update(first, { autoDiscardable: false })
+      return (await chrome.tabs.discard(first))!.id!
+    },
+    { first, other },
+  )
+  await groupThenSleep(popup)
+  await drainWorker(popup)
+  const review = await popup.context().newPage()
+  const url = new URL('existing-groups.html', popup.url()).href
+  await review.goto(url)
+  await review.getByRole('button', { name: 'Enable repeat sleep' }).click()
+  await expect(review.getByText('Repeat sleep enabled for 1 tab')).toBeVisible()
+  await review.close()
+  const replacement = await popup.evaluate(
+    async (id) => (await chrome.tabs.discard(id))!.id!,
+    other,
+  )
+  expect(replacement).not.toBe(other)
+  await drainWorker(popup)
+  const reloaded = await reloadExtension(popup)
+  await reloaded.goto(url)
+  await expect(reloaded.getByText('Repeat sleep enabled for 1 tab')).toBeVisible()
+  const ids = await reloaded.evaluate(async () =>
+    Object.keys((await chrome.storage.session.get('repeatSleepTabs')).repeatSleepTabs ?? {}),
+  )
+  expect(ids).toEqual([String(approved)])
+})
+
+async function prepare(context: BrowserContext, host: string) {
+  await enableReload(context)
   const popup = await openPopup(context)
   const first = await openTab(popup, 'http://' + host + '/first')
   const second = await openTab(popup, 'http://' + host + '/second')
@@ -218,4 +259,86 @@ for (const restart of [
       await rm(profile, { recursive: true, force: true })
     }
   })
+}
+
+for (const stage of ['last lookup', 'discard'] as const) {
+  test(
+    'manual sleep cannot transfer approval across a rejoin during ' + stage,
+    async ({ extension: { popup, worker } }) => {
+      const target = await openTab(popup, 'https://manual.test/page')
+      const other = await openTab(popup, 'https://manual.test/sibling')
+      const group = await popup.evaluate(
+        async ({ target, other }) => {
+          const group = await chrome.tabs.group({ tabIds: [target, other] })
+          await chrome.tabGroups.update(group, { title: 'manual.test', color: 'pink' })
+          return group
+        },
+        { target, other },
+      )
+      await groupThenSleep(popup)
+      await drainWorker(popup)
+      // A restart may re-enable auto-discard on an approved tab. Only that
+      // approved tab is included in this manual request.
+      const request = await popup.evaluate(
+        async ({ target, group }) => {
+          const tab = await chrome.tabs.get(target)
+          if (!tab.autoDiscardable) throw new Error('Expected normal Chrome discard setting')
+          await chrome.storage.session.set({
+            repeatSleepTabs: {
+              [target]: {
+                host: 'manual.test',
+                title: 'manual.test',
+                group,
+                window: tab.windowId,
+                color: 'pink',
+                autoDiscardable: true,
+              },
+            },
+          })
+          return {
+            action: 'sleep',
+            windowId: tab.windowId,
+            targets: [{ id: target, url: tab.url, lastAccessed: tab.lastAccessed }],
+          }
+        },
+        { target, group },
+      )
+      await worker.evaluate(
+        ({ target, group, stage }) => {
+          async function rejoin() {
+            await chrome.tabs.ungroup(target)
+            await chrome.tabs.group({ groupId: group, tabIds: target })
+          }
+          if (stage === 'last lookup') {
+            const get = chrome.tabs.get.bind(chrome.tabs)
+            chrome.tabs.get = (async (id: number) => {
+              const current = await get(id)
+              if (id === target) {
+                chrome.tabs.get = get
+                await rejoin()
+              }
+              return current
+            }) as typeof chrome.tabs.get
+          } else {
+            const discard = chrome.tabs.discard.bind(chrome.tabs)
+            chrome.tabs.discard = (async (id: number) => {
+              if (id === target) {
+                chrome.tabs.discard = discard
+                await rejoin()
+              }
+              return discard(id)
+            }) as typeof chrome.tabs.discard
+          }
+        },
+        { target, group, stage },
+      )
+      const result = await popup.evaluate((request) => chrome.runtime.sendMessage(request), request)
+      await drainWorker(popup)
+      const entries = await popup.evaluate(
+        async () => (await chrome.storage.session.get('repeatSleepTabs')).repeatSleepTabs,
+      )
+      expect(entries).toEqual({})
+      expect(result).toMatchObject({ changed: stage === 'last lookup' ? 0 : 1, failed: 0 })
+    },
+  )
 }

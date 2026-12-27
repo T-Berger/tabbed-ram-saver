@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { drainWorker, groupOf, groupedTimers, groupThenSleep, openTab, test } from './fixtures'
 
 test('compact labels keep distinct website identities and never authorize a personal group', async ({
@@ -13,7 +13,7 @@ test('compact labels keep distinct website identities and never authorize a pers
   await popup.evaluate(
     async (ids) => {
       const g = await chrome.tabs.group({ tabIds: ids })
-      await chrome.tabGroups.update(g, { title: '🌐 Example' })
+      await chrome.tabGroups.update(g, { title: 'Example' })
     },
     [manual, manual2] as [number, number],
   )
@@ -25,7 +25,7 @@ test('compact labels keep distinct website identities and never authorize a pers
   expect(await groupOf(popup, second)).toBe(group)
   expect(await groupOf(popup, third)).not.toBe(group)
   expect(await popup.evaluate(async (g) => (await chrome.tabGroups.get(g)).title, group)).toBe(
-    '🌐 Example',
+    'Example',
   )
   const sibling = await openTab(popup, 'https://www.example.com/three')
   await expect.poll(() => groupOf(popup, sibling)).toBe(group)
@@ -39,15 +39,16 @@ test('compact labels keep distinct website identities and never authorize a pers
   await expect.poll(() => groupedTimers(popup)).toEqual([third, fourth].sort((a, b) => a - b))
 })
 
-test('Auto-group gives new website groups a fallback or site-specific icon', async ({
+test('Auto-group uses plain names for websites and keeps meaningful subdomains', async ({
   extension: { popup },
 }) => {
   const toggle = popup.getByRole('switch', { name: 'Auto-group' })
   await toggle.click()
   await expect(toggle).toBeChecked()
   for (const [site, title] of [
-    ['www.orchard.de', '🌐 Orchard'],
-    ['www.youtube.com', '▶️ YouTube'],
+    ['www.orchard.de', 'Orchard'],
+    ['www.youtube.com', 'YouTube'],
+    ['shop.example.de', 'Shop.example'],
   ] as const) {
     const first = await openTab(popup, 'https://' + site + '/one')
     const second = await openTab(popup, 'https://' + site + '/two')
@@ -61,7 +62,7 @@ test('Auto-group gives new website groups a fallback or site-specific icon', asy
   }
 })
 
-test('shortening approved website titles preserves repeat sleep and custom names', async ({
+test('removing a legacy group icon preserves repeat sleep and custom names', async ({
   extension: { popup },
 }) => {
   const original = await openTab(popup, 'https://www.youtube.com/a')
@@ -70,7 +71,7 @@ test('shortening approved website titles preserves repeat sleep and custom names
   const { group, id, personal } = await popup.evaluate(
     async ({ original, sibling, custom }) => {
       const group = await chrome.tabs.group({ tabIds: [original, sibling] })
-      await chrome.tabGroups.update(group, { title: 'www.youtube.com', color: 'pink' })
+      await chrome.tabGroups.update(group, { title: '▶️ YouTube', color: 'pink' })
       const personal = await chrome.tabs.group({ tabIds: [custom] })
       await chrome.tabGroups.update(personal, { title: 'Watch later' })
       for (const id of [original, sibling]) await chrome.tabs.update(id, { autoDiscardable: false })
@@ -82,6 +83,15 @@ test('shortening approved website titles preserves repeat sleep and custom names
   )
   await groupThenSleep(popup)
   await drainWorker(popup)
+  // Simulate the label record written by the previous version. The user
+  // still explicitly grants repeat sleep through the review page below.
+  await popup.evaluate(
+    (group) =>
+      chrome.storage.session.set({
+        ['review-label-' + group]: { title: '▶️ YouTube', host: 'www.youtube.com', color: 'pink' },
+      }),
+    group,
+  )
   const review = await popup.context().newPage()
   await review.goto(new URL('/existing-groups.html', popup.url()).href)
   await review.getByRole('button', { name: 'Enable repeat sleep' }).click()
@@ -92,7 +102,7 @@ test('shortening approved website titles preserves repeat sleep and custom names
   await expect(review.getByText('Repeat sleep enabled for 2 tabs')).toBeVisible()
   await expect(review.getByText('Remembered for restarts')).toBeVisible()
   expect(await popup.evaluate((g) => chrome.tabGroups.get(g), group)).toMatchObject({
-    title: '▶️ YouTube',
+    title: 'YouTube',
     color: 'pink',
   })
   expect(await popup.evaluate((g) => chrome.tabGroups.get(g), personal)).toMatchObject({
@@ -111,41 +121,44 @@ test('shortening approved website titles preserves repeat sleep and custom names
   await expect.poll(() => groupedTimers(popup)).toEqual([id])
 })
 
+async function makeGroup(
+  popup: Page,
+  title: string,
+  color: chrome.tabGroups.TabGroup['color'],
+  first: string,
+  second?: string,
+) {
+  const tabIds: [number, ...number[]] = [await openTab(popup, first)]
+  if (second) tabIds.push(await openTab(popup, second))
+  return popup.evaluate(
+    async ({ title, color, tabIds }) => {
+      const id = await chrome.tabs.group({ tabIds })
+      await chrome.tabGroups.update(id, { title, color })
+      return id
+    },
+    { title, color, tabIds },
+  )
+}
+
 test('shortening only the reviewed website groups does not enable sleep or claim ownership', async ({
   extension: { popup },
 }) => {
-  async function makeGroup(
-    title: string,
-    color: chrome.tabGroups.TabGroup['color'],
-    first: string,
-    second?: string,
-  ) {
-    const tabIds: [number, ...number[]] = [await openTab(popup, first)]
-    if (second) tabIds.push(await openTab(popup, second))
-    return popup.evaluate(
-      async ({ title, color, tabIds }) => {
-        const id = await chrome.tabs.group({ tabIds })
-        await chrome.tabGroups.update(id, { title, color })
-        return id
-      },
-      { title, color, tabIds },
-    )
-  }
-
   const videos = await makeGroup(
+    popup,
     'www.youtube.com',
     'blue',
     'https://www.youtube.com/a',
     'https://www.youtube.com/b',
   )
-  const code = await makeGroup('github.com', 'green', 'https://github.com/project')
+  const code = await makeGroup(popup, 'github.com', 'green', 'https://github.com/project')
   const mixed = await makeGroup(
+    popup,
     'www.youtube.com',
     'purple',
     'https://www.youtube.com/c',
     'https://github.com/other',
   )
-  const custom = await makeGroup('Watch later', 'pink', 'https://www.youtube.com/d')
+  const custom = await makeGroup(popup, 'Watch later', 'pink', 'https://www.youtube.com/d')
   await groupThenSleep(popup)
   await drainWorker(popup)
   const review = await popup.context().newPage()
@@ -154,7 +167,7 @@ test('shortening only the reviewed website groups does not enable sleep or claim
   await expect(shorten).toBeEnabled()
 
   // This group would qualify, but it was absent from the preview.
-  const late = await makeGroup('www.reddit.com', 'orange', 'https://www.reddit.com/news')
+  const late = await makeGroup(popup, 'www.reddit.com', 'orange', 'https://www.reddit.com/news')
   await shorten.click()
   await expect
     .poll(() =>
@@ -170,8 +183,8 @@ test('shortening only the reviewed website groups does not enable sleep or claim
       ),
     )
     .toEqual([
-      ['▶️ YouTube', 'blue'],
-      ['🐙 GitHub', 'green'],
+      ['YouTube', 'blue'],
+      ['GitHub', 'green'],
       ['www.youtube.com', 'purple'],
       ['Watch later', 'pink'],
       ['www.reddit.com', 'orange'],
@@ -185,6 +198,39 @@ test('shortening only the reviewed website groups does not enable sleep or claim
     }),
   ).toEqual([])
   expect(await popup.evaluate(() => chrome.storage.local.get('repeatRecovery'))).toEqual({})
+})
+
+test('Shorten removes only matching legacy icons and leaves sleep permissions alone', async ({
+  extension: { popup },
+}) => {
+  const videos = await makeGroup(popup, '▶️ YouTube', 'pink', 'https://www.youtube.com/a')
+  const trees = await makeGroup(popup, '🌐 Orchard', 'green', 'https://www.orchard.de/fruit')
+  const custom = await makeGroup(popup, '⭐ YouTube', 'blue', 'https://www.youtube.com/list')
+  const mismatch = await makeGroup(popup, '▶️ YouTube', 'red', 'https://www.orchard.de/watch')
+  await drainWorker(popup)
+  const permissions = () =>
+    popup.evaluate(async () => ({
+      saved: await chrome.storage.local.get(['preferences', 'repeatRecovery']),
+      session: await chrome.storage.session.get({ repeatSleepTabs: {}, idleSince: {} }),
+    }))
+  const before = await permissions()
+  const review = await popup.context().newPage()
+  await review.goto(new URL('/existing-groups.html', popup.url()).href)
+  await review.getByRole('button', { name: 'Shorten 2 group names', exact: true }).click()
+  await expect(review.getByRole('button', { name: /Shorten/ })).toHaveCount(0)
+  await drainWorker(popup)
+  for (const [id, title, color] of [
+    [videos, 'YouTube', 'pink'],
+    [trees, 'Orchard', 'green'],
+    [custom, '⭐ YouTube', 'blue'],
+    [mismatch, '▶️ YouTube', 'red'],
+  ] as const) {
+    expect(await popup.evaluate((id) => chrome.tabGroups.get(id), id)).toMatchObject({
+      title,
+      color,
+    })
+  }
+  expect(await permissions()).toEqual(before)
 })
 
 test('group names can be previewed with sleep off and a later hand edit wins', async ({
@@ -202,7 +248,7 @@ test('group names can be previewed with sleep off and a later hand edit wins', a
   const review = await opened
   await expect(review.getByText(/Turn on grouped sleep/)).toBeVisible()
   await review.getByText('Preview names').click()
-  await expect(review.getByText('🚆 Bahn')).toBeVisible()
+  await expect(review.getByText('Bahn', { exact: true })).toBeVisible()
   await popup.evaluate((id) => chrome.tabGroups.update(id, { title: 'My trip' }), id)
   await review.getByRole('button', { name: 'Shorten 1 group name' }).click()
   await expect(review.getByRole('alert')).toContainText('Some names could not be updated')

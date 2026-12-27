@@ -85,6 +85,37 @@ test('repeat sleep gives only enrolled tabs a full minute after each wake and fo
   }
 })
 
+test('repeat sleep reports only the approvals that can survive a browser restart', async ({
+  extension: { popup },
+}) => {
+  await sleepingPair(popup, 'regular.test')
+  const first = await openTab(popup, 'https://duplicate.test/same')
+  const second = await openTab(popup, 'https://duplicate.test/same')
+  await popup.evaluate(
+    async ({ first, second }) => {
+      const group = await chrome.tabs.group({ tabIds: [first, second] })
+      await chrome.tabGroups.update(group, { title: 'duplicate.test' })
+      // Only the first copy qualifies. After a restart the URLs cannot distinguish them.
+      await chrome.tabs.update(first, { autoDiscardable: false })
+      await chrome.tabs.discard(first)
+    },
+    { first, second },
+  )
+
+  const review = await enable(popup)
+  await expect(review.getByText('Repeat sleep enabled for 3 tabs', { exact: true })).toBeVisible()
+  await expect(
+    review.getByText('2 of 3 tabs remembered for restarts', { exact: true }),
+  ).toBeVisible()
+  await expect(
+    review.getByText(
+      'Chrome may not restore the other approvals if a group changed or has identical pages.',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await expect(review.getByText('Remembered for restarts', { exact: true })).toHaveCount(0)
+})
+
 test('stopping repeat sleep cancels a running timer for an earlier group', async ({
   extension: { popup, worker },
 }) => {

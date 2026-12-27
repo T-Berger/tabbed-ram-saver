@@ -138,15 +138,15 @@ function ReviewGroups() {
             <div className="repeat-sleep">
               <h2>Short group names</h2>
               <p>
-                Shorten full website names without changing sleep permissions. Mixed, shared and
-                custom groups stay untouched.
+                Remove website endings and old Tabbed icons without changing sleep permissions.
+                Mixed and shared groups stay untouched.
               </p>
               <details>
                 <summary>Preview names</summary>
                 <ul>
-                  {review.labels.map(({ id, host, title }) => (
+                  {review.labels.map(({ id, original, title }) => (
                     <li key={id}>
-                      <bdi>{host}</bdi>
+                      <bdi>{original}</bdi>
                       <span>
                         → <bdi>{title}</bdi>
                       </span>

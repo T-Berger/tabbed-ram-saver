@@ -71,12 +71,15 @@ export default defineBackground(() => {
   // A queued refresh can consume general invalidations while a manual
   // command is pending, including a reload at the exact same address.
   const manualRequests = new Set<Set<number>>()
+  let replacementPending = false
   let refreshQueued = false
   function refreshTimers() {
     if (refreshQueued) return
     refreshQueued = true
     void enqueue(async () => {
       refreshQueued = false
+      const replaced = replacementPending
+      replacementPending = false
       const moved = new Set(changes.members)
       const pages = new Set(changes.pages)
       const navigated = navigations
@@ -93,11 +96,12 @@ export default defineBackground(() => {
         } else if (settings.groupSleepMinutes) {
           await revokeExceptions(revoke.map(exceptionKey))
           const tabs = await chrome.tabs.query({ windowType: 'normal' })
-          await trackIdle(settings, tabs, Date.now(), { moved, pages, navigated })
+          await trackIdle(settings, tabs, Date.now(), { moved, pages, navigated, replaced })
         }
       } catch (error) {
         // Keep invalidations live until a successful refresh. A later event or
         // alarm retries the batch without spinning during a storage outage.
+        replacementPending ||= replaced
         for (const id of revoke) changes.revoked.add(id)
         for (const id of pages) changes.pages.add(id)
         for (const id of moved) changes.members.add(id)
@@ -239,6 +243,8 @@ export default defineBackground(() => {
     } else queueMatches(tab)
   })
   function membershipChanged(id: number) {
+    // A prior queued refresh may consume the general changes before the click runs.
+    for (const pages of manualRequests) pages.add(id)
     changes.members.add(id)
     refreshTimers()
   }
@@ -288,7 +294,9 @@ export default defineBackground(() => {
   chrome.tabs.onDetached.addListener(membershipChanged)
   chrome.tabs.onRemoved.addListener(membershipChanged)
   chrome.tabs.onReplaced.addListener((_added, removed) => {
-    // Discard replaces the tab ID without breaking the remaining pair.
+    // Even an unapproved sibling is part of the stored group identity.
+    // Refresh its ID without resetting the remaining pair's timers.
+    replacementPending = true
     changes.revoked.add(removed)
     refreshTimers()
   })

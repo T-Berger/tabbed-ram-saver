@@ -78,6 +78,7 @@ export async function trackIdle(
     moved: Set<number>
     pages: Set<number>
     navigated: ReadonlyMap<number, string | undefined>
+    replaced?: boolean
   },
 ) {
   const grouped = settings.groupSleepMinutes > 0
@@ -216,7 +217,10 @@ export async function sleepTabs(
       if (
         current.windowId !== tab.windowId ||
         current.url !== tab.url ||
-        (!automatic && current.lastAccessed !== tab.lastAccessed) ||
+        (!automatic &&
+          (current.lastAccessed !== tab.lastAccessed ||
+            current.groupId !== tab.groupId ||
+            changes?.members.has(tab.id))) ||
         changes?.pages.has(tab.id) ||
         (grouped && (current.groupId !== tab.groupId || groupChanged(tab.groupId))) ||
         (grouped && changes?.revoked.has(tab.id)) ||
@@ -229,7 +233,7 @@ export async function sleepTabs(
       if (result?.discarded) {
         changed++
         if (grouped && result.id !== undefined) membership.set(result.id, tab.groupId)
-        if (repeat || !automatic) await followDiscard(tab.id, result)
+        if (repeat || !automatic) await followDiscard(tab.id, result, changes?.members)
         else if (exceptions?.has(tab.id)) await revokeExceptions([exceptionKey(tab.id)])
       } else failed++
     } catch {
