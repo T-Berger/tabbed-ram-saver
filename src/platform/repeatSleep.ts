@@ -85,7 +85,18 @@ async function snapshot() {
             !settings.protectedHosts.includes(matchKey(t.url, 'site')!),
         )
       : []
-  return { entries, candidates, groups, minutes: settings.groupSleepMinutes }
+  return { entries, candidates, groups, tabs, minutes: settings.groupSleepMinutes }
+}
+
+// Repeat approvals can outlive a pair in this session. Use their approved
+// hosts for both the worker and the review, even after labels were shortened.
+function repeatGroups(
+  tabs: chrome.tabs.Tab[],
+  groups: chrome.tabGroups.TabGroup[],
+  entries: Entries,
+) {
+  const hosts = new Map(Object.values(entries).map((entry) => [entry.group, entry.host]))
+  return matchingGroupIds(tabs, groups, hosts, 'site')
 }
 
 async function remember(entries: Entries) {
@@ -146,8 +157,24 @@ export async function restoreRepeat(canceled: () => boolean, browserStartup: () 
 export async function previewRepeat() {
   // A just-reloaded worker may still be matching restored windows.
   await chrome.runtime.sendMessage({ action: 'repeatReady' }).catch(() => {})
-  const { entries, candidates } = await snapshot()
+  const { entries, candidates, groups, tabs } = await snapshot()
   const saved = await savedRecovery()
+  const valid = repeatGroups(tabs, groups, entries)
+  const enrolled = Object.keys(entries).length
+  const active = new Set<number>()
+  const byId = new Map(tabs.map((tab) => [tab.id, tab]))
+  const byGroup = new Map(groups.map((group) => [group.id, group]))
+  let pausedGroup: number | undefined
+  for (const [key, entry] of Object.entries(entries)) {
+    const id = Number(key)
+    const tab = byId.get(id)
+    const group = byGroup.get(entry.group)
+    if (!tab || !group || !sameTab(tab, entry) || !sameGroup(group, entry)) continue
+    if (valid.has(entry.group)) active.add(id)
+    else pausedGroup = entry.group
+  }
+  const paused = enrolled - active.size
+  const alone = paused === 1 && tabs.filter((tab) => tab.groupId === pausedGroup).length === 1
   // Ambiguous groups can match exact Chrome IDs on extension reload, but
   // cannot be identified safely when a browser restart assigns new IDs.
   const remembered = saved?.groups.reduce((count, record) => {
@@ -156,11 +183,11 @@ export async function previewRepeat() {
       count +
       record.approved.filter((index) => {
         const id = record.members[index]
-        return id !== undefined && entries[id]?.group === record.group
+        return id !== undefined && active.has(id) && entries[id]?.group === record.group
       }).length
     )
   }, 0)
-  return { enrolled: Object.keys(entries).length, candidates, remembered }
+  return { enrolled, paused, alone, candidates, remembered }
 }
 
 async function send(message: RepeatRequest) {
@@ -312,12 +339,7 @@ export async function repeatMatches(
   const groups = new Set<number>()
   if (!Object.keys(entries).length) return { ids, groups }
   const current = await chrome.tabGroups.query({})
-  const valid = matchingGroupIds(
-    tabs,
-    current,
-    new Map(Object.values(entries).map((entry) => [entry.group, entry.host])),
-    'site',
-  )
+  const valid = repeatGroups(tabs, current, entries)
   const byId = new Map(tabs.map((t) => [t.id, t]))
   let changed = false
   for (const [key, entry] of Object.entries(entries)) {

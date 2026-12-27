@@ -116,6 +116,94 @@ test('repeat sleep reports only the approvals that can survive a browser restart
   await expect(review.getByText('Remembered for restarts', { exact: true })).toHaveCount(0)
 })
 
+test('closing the last matching sibling pauses repeat sleep until another joins', async ({
+  extension: { popup },
+}) => {
+  const first = await openTab(popup, 'https://pair.test/first')
+  const other = await openTab(popup, 'https://pair.test/other')
+  const { groupId, approved } = await popup.evaluate(
+    async ({ first, other }) => {
+      const groupId = await chrome.tabs.group({ tabIds: [first, other] })
+      await chrome.tabGroups.update(groupId, { title: 'pair.test' })
+      await chrome.tabs.update(first, { autoDiscardable: false })
+      const approved = (await chrome.tabs.discard(first))!.id!
+      return { groupId, approved }
+    },
+    { first, other },
+  )
+  const review = await enable(popup)
+  const url = review.url()
+  await expect(review.getByText('Remembered for restarts', { exact: true })).toBeVisible()
+
+  await popup.evaluate((id) => chrome.tabs.remove(id), other)
+  await drainWorker(popup)
+  await expect(review.getByText('Repeat sleep paused for 1 tab', { exact: true })).toBeVisible()
+  await review.close()
+  const paused = await popup.context().newPage()
+  await paused.goto(url)
+  const region = paused.getByRole('region', { name: 'Repeat sleep' })
+  await expect(region.getByText('Repeat sleep paused for 1 tab', { exact: true })).toBeVisible()
+  await expect(
+    region.getByText(
+      'Add a second tab from the same website to this group to resume repeat sleep. Until then, the approval won’t survive a restart.',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await expect(region.getByRole('button', { name: 'Remember after restart' })).toHaveCount(0)
+  await expect(region.getByText('Remembered for restarts', { exact: true })).toHaveCount(0)
+  await expect(region.getByRole('button', { name: 'Stop repeat sleep' })).toBeVisible()
+
+  const fresh = await openTab(popup, 'https://pair.test/fresh')
+  await popup.evaluate(({ groupId, fresh }) => chrome.tabs.group({ groupId, tabIds: fresh }), {
+    groupId,
+    fresh,
+  })
+  await drainWorker(popup)
+  await expect(region.getByText('Repeat sleep enabled for 1 tab', { exact: true })).toBeVisible()
+  await expect(region.getByText('Remembered for restarts', { exact: true })).toBeVisible()
+  const ids = await popup.evaluate(async () =>
+    Object.keys((await chrome.storage.session.get('repeatSleepTabs')).repeatSleepTabs ?? {}),
+  )
+  expect(ids).toEqual([String(approved)])
+})
+
+test('a session-only approval can still be saved while a different group is paused', async ({
+  extension: { popup },
+}) => {
+  const pair = await sleepingPair(popup, 'regular.test')
+  const split = await sleepingPair(popup, 'split.test')
+  await groupThenSleep(popup)
+  await drainWorker(popup)
+  const url = new URL('existing-groups.html', popup.url()).href
+  const review = await popup.context().newPage()
+  await review.goto(url)
+  const region = review.getByRole('region', { name: 'Repeat sleep' })
+  await expect(region.getByRole('button', { name: 'Enable repeat sleep' })).toBeVisible()
+  const other = await popup.context().newPage()
+  await other.goto(url)
+  await other.getByRole('button', { name: 'Enable repeat sleep' }).click()
+  await expect(region.getByText('Repeat sleep enabled for 4 tabs')).toBeVisible()
+  await other.close()
+  await popup.evaluate((id) => chrome.tabs.remove(id), split.id)
+  await drainWorker(popup)
+  await expect(region.getByText('Repeat sleep enabled for 2 tabs')).toBeVisible()
+  await expect(region.getByText('Repeat sleep paused for 1 tab')).toBeVisible()
+  await expect(region.getByText('2 of 3 tabs remembered for restarts')).toBeVisible()
+
+  // Upgrades from session-only approvals have no local recovery record.
+  await popup.evaluate(() => chrome.storage.local.remove('repeatRecovery'))
+  await region.getByRole('button', { name: 'Remember after restart' }).click()
+  await expect(region.getByText('2 of 3 tabs remembered for restarts')).toBeVisible()
+  await expect(region.getByRole('alert')).toHaveCount(0)
+  const saved = await popup.evaluate(async () => {
+    const { repeatRecovery } = await chrome.storage.local.get<{
+      repeatRecovery: { groups: { group: number }[] }
+    }>('repeatRecovery')
+    return repeatRecovery.groups.map((g) => g.group)
+  })
+  expect(saved).toEqual([pair.groupId])
+})
+
 test('stopping repeat sleep cancels a running timer for an earlier group', async ({
   extension: { popup, worker },
 }) => {

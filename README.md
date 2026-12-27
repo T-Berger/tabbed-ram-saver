@@ -64,6 +64,8 @@ If Chrome still has auto-discard disabled for sleeping tabs, open **Sleep detail
 
 The exception covers only the sleeping tabs you reviewed. It leaves Chrome’s auto-discard flags and group ownership unchanged. New tabs, custom groups, manual sleep and all-sites sleep do not inherit it. Active, selected, audible and protected tabs stay awake. A tab loses approval if it changes website or leaves the group. Editing the group or changing the grouped timer also ends approval. Tabbed remembers approved tab, group and window IDs, the site and group color in session storage. When Chrome gives a tab a new ID during Tabbed’s own discard, approval follows that specific replacement.
 
+**If only one tab remains**, repeat sleep pauses. Add another page from the same website to that group before restarting Chrome or reloading Tabbed to resume the original approval. The new tab gets no repeat approval. You can still choose **Stop repeat sleep** while paused.
+
 **After a restart** Tabbed restores repeat sleep for approved tabs in matching groups that Chrome reopens. It starts a fresh delay and skips groups it cannot reliably match. If only some approvals can be restored, the group review shows how many are saved for restart. A restart can change tab IDs. Tabbed checks the group label, color and ordered pages using a salted fingerprint. Reloading or re-enabling Tabbed requires the original tab, window and group IDs. The local recovery record contains the fingerprint, a random salt, the delay, numeric IDs and approved positions. It contains no raw page URLs. Selecting **Stop repeat sleep** removes the record. See the [privacy policy](PRIVACY.md).
 
 ## Group tabs
