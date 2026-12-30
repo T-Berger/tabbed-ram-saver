@@ -1,4 +1,6 @@
 import { labelPreview } from '@/groupTitle'
+import { previewCleanup, type CleanupRequest } from '@/groupMaintenance'
+import type { Cleanup } from '@/groupCleanup'
 import { existingGroupPlan, type ExistingScope } from '@/existingGroupPlan'
 import { reviewHosts } from '@/groups'
 import { preferences } from '@/platform/storage'
@@ -181,8 +183,21 @@ export async function reviewGroups(
     }
     return { asleep, failed, skipped: targets.length - asleep - failed }
   }
+  const cleanup = await previewCleanup(tabs, groups, settings.mode)
+  async function applyCleanup(target: Cleanup) {
+    if (signal.aborted || !cleanup.includes(target)) throw new Error('Review changed')
+    const changed = await chrome.runtime.sendMessage<CleanupRequest, number | null>({
+      action: 'cleanGroups',
+      mode: settings.mode,
+      target,
+    })
+    if (changed !== 1) throw new Error('Review changed')
+  }
   return {
     minutes,
+    cleanup,
+    windows: [...new Set(tabs.map((tab) => tab.windowId))],
+    applyCleanup,
     site,
     all,
     run,

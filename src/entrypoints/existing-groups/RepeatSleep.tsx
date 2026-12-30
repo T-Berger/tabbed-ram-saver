@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { RepeatPause } from '@/components/RepeatPause'
 import { Button } from '@/components/ui/button'
 import {
   enableRepeat,
@@ -42,22 +43,22 @@ export function RepeatSleep({ minutes }: { minutes: number }) {
       if (last?.enrolled === 0 && !Object.keys(changes[repeatKey]?.newValue ?? {}).length) return
       if (changes[recoveryKey] || changes[repeatKey]) refresh()
     }
-    // Session-only approvals have no recovery record to notify us when
-    // their last matching sibling leaves.
-    function checkSessionOnly() {
-      if (last?.enrolled && last.remembered === undefined) refresh()
+    // Paused and session-only groups can change without a recovery update.
+    // A lone tab can gain a different-site sibling and still be paused.
+    function checkGroupChanges() {
+      if (last?.enrolled && (last.remembered === undefined || last.paused > 0)) refresh()
     }
     function updated(_id: number, change: chrome.tabs.OnUpdatedInfo) {
-      if (change.groupId !== undefined || change.url !== undefined) checkSessionOnly()
+      if (change.groupId !== undefined || change.url !== undefined) checkGroupChanges()
     }
     chrome.storage.onChanged.addListener(changed)
-    chrome.tabs.onRemoved.addListener(checkSessionOnly)
+    chrome.tabs.onRemoved.addListener(checkGroupChanges)
     chrome.tabs.onUpdated.addListener(updated)
     refresh()
     return () => {
       revision++
       chrome.storage.onChanged.removeListener(changed)
-      chrome.tabs.onRemoved.removeListener(checkSessionOnly)
+      chrome.tabs.onRemoved.removeListener(checkGroupChanges)
       chrome.tabs.onUpdated.removeListener(updated)
     }
   }, [busy])
@@ -107,18 +108,7 @@ export function RepeatSleep({ minutes }: { minutes: number }) {
               {`Repeat sleep enabled for ${enabled} ${enabled === 1 ? 'tab' : 'tabs'}`}
             </p>
           )}
-          {paused > 0 && (
-            <>
-              <p role="status" className="repeat-status">
-                {`Repeat sleep paused for ${paused} ${paused === 1 ? 'tab' : 'tabs'}`}
-              </p>
-              <p>
-                {preview.alone
-                  ? 'Add a second tab from the same website to this group to resume repeat sleep. Until then, the approval won’t survive a restart.'
-                  : 'Repeat sleep resumes when each group has at least two tabs, all from the same website. Paused approvals won’t survive a restart.'}
-              </p>
-            </>
-          )}
+          {paused > 0 && <RepeatPause count={paused} alone={preview.alone} />}
           {!enrolled &&
             (count > 0 ? (
               <>

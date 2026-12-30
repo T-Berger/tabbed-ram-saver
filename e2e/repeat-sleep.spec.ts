@@ -117,7 +117,7 @@ test('repeat sleep reports only the approvals that can survive a browser restart
 })
 
 test('closing the last matching sibling pauses repeat sleep until another joins', async ({
-  extension: { popup },
+  extension: { popup, worker },
 }) => {
   const first = await openTab(popup, 'https://pair.test/first')
   const other = await openTab(popup, 'https://pair.test/other')
@@ -153,6 +153,21 @@ test('closing the last matching sibling pauses repeat sleep until another joins'
   await expect(region.getByText('Remembered for restarts', { exact: true })).toHaveCount(0)
   await expect(region.getByRole('button', { name: 'Stop repeat sleep' })).toBeVisible()
 
+  await wakeAndLeave(popup, approved)
+  await popup.getByRole('button', { name: 'Sleep details' }).click()
+  const details = popup.getByRole('dialog')
+  await expect(details.getByText('Repeat sleep paused for 1 tab')).toBeVisible()
+  await expect(details).toContainText('Add a second tab from the same website to this group')
+  await expect(details).not.toContainText(/auto-discard|allow once|one-time sleep/i)
+  await expect(popup.locator('footer')).toHaveText(/^Repeat sleep paused/)
+  expect(await groupedTimers(popup)).toEqual([])
+  const rejoin = Date.now() + 65_000
+  await checkAt(popup, worker, rejoin)
+  expect(await popup.evaluate((id) => chrome.tabs.get(id), approved)).toMatchObject({
+    discarded: false,
+    groupId,
+  })
+
   const fresh = await openTab(popup, 'https://pair.test/fresh')
   await popup.evaluate(({ groupId, fresh }) => chrome.tabs.group({ groupId, tabIds: fresh }), {
     groupId,
@@ -161,10 +176,50 @@ test('closing the last matching sibling pauses repeat sleep until another joins'
   await drainWorker(popup)
   await expect(region.getByText('Repeat sleep enabled for 1 tab', { exact: true })).toBeVisible()
   await expect(region.getByText('Remembered for restarts', { exact: true })).toBeVisible()
-  const ids = await popup.evaluate(async () =>
-    Object.keys((await chrome.storage.session.get('repeatSleepTabs')).repeatSleepTabs ?? {}),
-  )
-  expect(ids).toEqual([String(approved)])
+  await expect(details).toContainText('Repeat sleep is on for 1 tab in this window.')
+  await expect(details).toContainText('Grouped timer running')
+  await expect(details).not.toContainText(/repeat sleep paused|add a second tab/i)
+  await expect(popup.locator('footer')).toHaveText(/^1 grouped timer running/)
+  const approvals = () =>
+    popup.evaluate(async () =>
+      Object.keys((await chrome.storage.session.get('repeatSleepTabs')).repeatSleepTabs ?? {}),
+    )
+  expect(await approvals()).toEqual([String(approved)])
+  expect(await groupedTimers(popup)).toEqual([approved])
+  await checkAt(popup, worker, rejoin + 59_999)
+  expect(await popup.evaluate((id) => chrome.tabs.get(id), approved)).toMatchObject({
+    discarded: false,
+  })
+  await checkAt(popup, worker, rejoin + 60_000)
+  // Chrome can replace the approved tab's ID when discarding it.
+  const members = await popup.evaluate((groupId) => chrome.tabs.query({ groupId }), groupId)
+  const original = members.find((tab) => tab.url === 'https://pair.test/first')
+  expect(original).toMatchObject({ discarded: true, autoDiscardable: false })
+  expect(members.find((tab) => tab.id === fresh)).toMatchObject({ discarded: false })
+  expect(await approvals()).toEqual([String(original!.id)])
+})
+
+test('a mixed group shows paused approvals separately from a running timer', async ({
+  extension: { popup },
+}) => {
+  const mixed = await sleepingPair(popup, 'mixed.test')
+  const regular = await sleepingPair(popup, 'regular.test')
+  const review = await enable(popup)
+  await wakeAndLeave(popup, regular.id)
+  const extra = await openTab(popup, 'https://different.test/')
+  await popup.evaluate(({ groupId, extra }) => chrome.tabs.group({ groupId, tabIds: extra }), {
+    groupId: mixed.groupId,
+    extra,
+  })
+  await expect(review.getByText('Repeat sleep paused for 2 tabs')).toBeVisible()
+  await popup.getByRole('button', { name: 'Sleep details' }).click()
+  const details = popup.getByRole('dialog')
+  await expect(details).toContainText('Repeat sleep paused for 2 tabs')
+  await expect(details).toContainText('all from the same website')
+  await expect(details).not.toContainText('Add a second tab')
+  await expect(details).toContainText('Repeat sleep is on for 2 tabs in this window.')
+  await expect(details).toContainText('Already asleep')
+  expect(await groupedTimers(popup)).toEqual([regular.id])
 })
 
 test('a session-only approval can still be saved while a different group is paused', async ({
@@ -189,6 +244,17 @@ test('a session-only approval can still be saved while a different group is paus
   await expect(region.getByText('Repeat sleep enabled for 2 tabs')).toBeVisible()
   await expect(region.getByText('Repeat sleep paused for 1 tab')).toBeVisible()
   await expect(region.getByText('2 of 3 tabs remembered for restarts')).toBeVisible()
+
+  await expect(region).toContainText('Add a second tab')
+  const extra = await openTab(popup, 'https://another.test/')
+  await popup.evaluate(({ groupId, extra }) => chrome.tabs.group({ groupId, tabIds: extra }), {
+    groupId: split.groupId,
+    extra,
+  })
+  await drainWorker(popup)
+  await expect(region).toContainText('all from the same website')
+  await popup.evaluate((extra) => chrome.tabs.remove(extra), extra)
+  await expect(region).toContainText('Add a second tab')
 
   // Upgrades from session-only approvals have no local recovery record.
   await popup.evaluate(() => chrome.storage.local.remove('repeatRecovery'))

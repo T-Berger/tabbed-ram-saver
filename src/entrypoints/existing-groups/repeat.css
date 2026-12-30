@@ -30,6 +30,13 @@
 .repeat-sleep bdi {
   overflow-wrap: anywhere;
 }
+.repeat-sleep .cleanup-list li {
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.cleanup-list button {
+  flex-shrink: 0;
+}
 .repeat-sleep li span {
   color: var(--muted-foreground);
   white-space: nowrap;

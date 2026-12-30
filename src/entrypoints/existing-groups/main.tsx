@@ -14,6 +14,8 @@ function ReviewGroups() {
   const [review, setReview] = useState<Review>()
   const [renaming, setRenaming] = useState(false)
   const [nameError, setNameError] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
+  const [cleanupError, setCleanupError] = useState(false)
   const [custom, setCustom] = useState(false)
   const [error, setError] = useState(false)
   const [stale, setStale] = useState<'settings' | 'timers'>()
@@ -61,6 +63,24 @@ function ReviewGroups() {
       Refresh
     </Button>
   )
+  async function clean(target: Review['cleanup'][number]) {
+    if (
+      !review ||
+      cleaning ||
+      renaming ||
+      remaining !== undefined ||
+      controller.current?.signal.aborted
+    )
+      return
+    setCleaning(true)
+    try {
+      await review.applyCleanup(target)
+      window.location.reload()
+    } catch {
+      setCleanupError(true)
+      setCleaning(false)
+    }
+  }
   async function shorten() {
     if (
       !review?.labels.length ||
@@ -133,6 +153,56 @@ function ReviewGroups() {
           !stale &&
           !error &&
           !result &&
+          !renaming &&
+          !nameError &&
+          remaining === undefined &&
+          review.cleanup.length > 0 && (
+            <div className="repeat-sleep">
+              <details>
+                <summary>Review group cleanup ({review.cleanup.length})</summary>
+                <p>
+                  Choose which website groups to combine or ungroup. Tabs stay open in the same
+                  window. Merging keeps the first group and removes grouped sleep timers from tabs
+                  moved into it.
+                </p>
+                <ul className="cleanup-list">
+                  {review.cleanup.map((target) => (
+                    <li key={target.groups[0]!.id}>
+                      <div>
+                        <strong>
+                          <bdi>{target.host}</bdi>
+                        </strong>
+                        <div>
+                          Window {review.windows.indexOf(target.windowId) + 1} · Tab{' '}
+                          {target.groups[0]!.position}
+                        </div>
+                        <div>
+                          {target.groups
+                            .map((g) => g.title + ' (' + g.ids.length + ')')
+                            .join(' + ')}
+                        </div>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        disabled={cleaning || cleanupError}
+                        onClick={() => clean(target)}
+                      >
+                        {target.release
+                          ? 'Ungroup 1 tab'
+                          : 'Merge ' + target.groups.length + ' groups'}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
+        {review &&
+          !cleaning &&
+          !cleanupError &&
+          !stale &&
+          !error &&
+          !result &&
           remaining === undefined &&
           review.labels.length > 0 && (
             <div className="repeat-sleep">
@@ -171,7 +241,14 @@ function ReviewGroups() {
               )}
             </div>
           )}
-        {renaming ? (
+        {cleaning ? (
+          <p role="status">Updating groups…</p>
+        ) : cleanupError ? (
+          <>
+            <p role="alert">Could not update this group. Refresh to check the current tabs.</p>
+            <div className="actions">{refresh}</div>
+          </>
+        ) : renaming ? (
           <p role="status">Updating names…</p>
         ) : nameError && !stale ? null : stale ? (
           <>

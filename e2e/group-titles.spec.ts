@@ -23,10 +23,13 @@ test('compact labels keep distinct website identities and never authorize a pers
     .toEqual([first, second, third, fourth].sort((a, b) => a - b))
   const group = await groupOf(popup, first)
   expect(await groupOf(popup, second)).toBe(group)
-  expect(await groupOf(popup, third)).not.toBe(group)
-  expect(await popup.evaluate(async (g) => (await chrome.tabGroups.get(g)).title, group)).toBe(
-    'Example',
-  )
+  const other = await groupOf(popup, third)
+  expect(other).not.toBe(group)
+  const personal = await groupOf(popup, manual)
+  const title = (id: number) =>
+    popup.evaluate(async (g) => (await chrome.tabGroups.get(g)).title, id)
+  expect(await title(personal)).toBe('Example')
+  expect([await title(group), await title(other)].sort()).toEqual(['Example 2', 'Example 3'])
   const sibling = await openTab(popup, 'https://www.example.com/three')
   await expect.poll(() => groupOf(popup, sibling)).toBe(group)
   await popup.evaluate(

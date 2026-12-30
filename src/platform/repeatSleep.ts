@@ -1,5 +1,5 @@
 import { matchingGroupIds, reviewHosts, reviewLabelKey } from '../groups'
-import { labelTarget, type LabelTarget } from '../groupTitle'
+import { availableTitle, labelTarget, type LabelTarget } from '../groupTitle'
 import { matchKey } from '../policy'
 import { preferences, type Settings } from './storage'
 import { requireSleepReset } from './sleepExceptions'
@@ -223,9 +223,10 @@ async function applyNames(targets: LabelTarget[], canceled: (id: number) => bool
   const entries = await readEntries()
   let changed = 0
   for (const target of targets) {
-    const [group, tabs] = await Promise.all([
+    const [group, tabs, windowGroups] = await Promise.all([
       chrome.tabGroups.get(target.id).catch(() => undefined),
       chrome.tabs.query({ groupId: target.id, windowType: 'normal' }),
+      chrome.tabGroups.query({ windowId: target.window }),
     ])
     if (!group || canceled(target.id)) continue
     const current = labelTarget(group, tabs)
@@ -235,7 +236,10 @@ async function applyNames(targets: LabelTarget[], canceled: (id: number) => bool
       current.host !== target.host ||
       current.original !== target.original ||
       current.color !== target.color ||
-      current.title !== target.title ||
+      availableTitle(
+        current.title,
+        windowGroups.filter((g) => g.id !== group.id).map((g) => g.title),
+      ) !== target.title ||
       current.ids.length !== target.ids.length ||
       current.ids.some((id, i) => id !== target.ids[i])
     )
@@ -243,7 +247,7 @@ async function applyNames(targets: LabelTarget[], canceled: (id: number) => bool
     const approved = Object.values(entries).filter((entry) => entry.group === group.id)
     if (approved.some((entry) => !sameGroup(group, entry))) continue
 
-    const { title, host, color } = current
+    const { title, host, color } = target
     const updated = await chrome.tabGroups.update(group.id, { title })
     if (updated?.title !== title || updated.color !== color || updated.shared) continue
     if (approved.length) {

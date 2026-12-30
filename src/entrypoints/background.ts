@@ -1,6 +1,7 @@
 import { defineBackground } from 'wxt/utils/define-background'
 import { registerBadge } from '../badge'
-import { forgetGroup, groupTabs, checkGroupUpdate } from '../groups'
+import { forgetGroup, groupTabs, checkGroupUpdate, checkJoinedSite } from '../groups'
+import { cleanGroups, type CleanupRequest } from '../groupMaintenance'
 import type { Request, Result } from '../platform/actions'
 import { preferences } from '../platform/storage'
 import { groupWarnings, type WarningRequest } from '../platform/groupWarnings'
@@ -151,11 +152,61 @@ export default defineBackground(() => {
     }
   })
 
+  // Chrome sends separate events when a page moves out and back, or a
+  // group moves between windows. Wait for the gesture to finish, then
+  // recheck membership on the same queue as grouping and sleep.
+  const maintenance = new Map<
+    number,
+    { timer: ReturnType<typeof setTimeout>; navigated: Map<number, number> }
+  >()
+  function queueCleanup(windowId: number, tabId?: number, groupId?: number) {
+    const previous = maintenance.get(windowId)
+    clearTimeout(previous?.timer)
+    const navigated = previous?.navigated ?? new Map<number, number>()
+    if (tabId !== undefined) {
+      if (groupId !== undefined) navigated.set(tabId, groupId)
+      else navigated.delete(tabId)
+    }
+    const revision = groupingRevision
+    const timer = setTimeout(() => {
+      void enqueue(async () => {
+        if (maintenance.get(windowId)?.timer !== timer) return
+        maintenance.delete(windowId)
+        const settings = await preferences.getValue()
+        if (revision !== groupingRevision) return
+        const { released } = await cleanGroups(
+          settings.mode,
+          { windowId, navigated, singlesOnly: !settings.autoGroup },
+          () => revision !== groupingRevision,
+        )
+        // A fast navigation can finish before cleanup releases the tab.
+        // Retry only those navigations, never a user's explicit ungroup.
+        if (!settings.autoGroup || !navigated.size) return
+        for (const id of released) {
+          if (!navigated.has(id)) continue
+          const tab = await chrome.tabs.get(id).catch(() => undefined)
+          if (revision !== groupingRevision) return
+          if (tab?.windowId === windowId) queueMatches(tab)
+        }
+      })
+    }, 400)
+    maintenance.set(windowId, { timer, navigated })
+  }
+
   preferences.watch((value, previous) => {
     watchedHosts = value.protectedHosts
     if (value.autoGroup !== previous.autoGroup || value.mode !== previous.mode) {
       groupingRevision++
       loading.clear()
+      for (const { timer } of maintenance.values()) clearTimeout(timer)
+      maintenance.clear()
+      if (value.autoGroup) {
+        void enqueue(async () => {
+          for (const win of await chrome.windows.getAll({ windowTypes: ['normal'] })) {
+            if (!win.incognito && win.id !== undefined) queueCleanup(win.id)
+          }
+        })
+      }
     }
     if (sameTimer(value, previous)) {
       if (value.groupSleepMinutes) refreshTimers()
@@ -236,9 +287,14 @@ export default defineBackground(() => {
       }
     })
   }
+  function joinedGroup(tab: chrome.tabs.Tab) {
+    changes.groups.add(tab.groupId)
+    const host = matchKey(tab.pendingUrl ?? tab.url, 'site')
+    if (host) void enqueue(() => checkJoinedSite(tab.groupId, host))
+  }
   chrome.tabs.onCreated.addListener((tab) => {
     if (tab.groupId >= 0) {
-      changes.groups.add(tab.groupId)
+      joinedGroup(tab)
       refreshTimers()
     } else queueMatches(tab)
   })
@@ -257,13 +313,15 @@ export default defineBackground(() => {
       refreshTimers()
     }
     if (change.groupId !== undefined) {
-      if (change.groupId >= 0) changes.groups.add(change.groupId)
+      if (change.groupId >= 0) joinedGroup(tab)
+      queueCleanup(tab.windowId, id)
       membershipChanged(id)
     } else if (tab.groupId >= 0) {
       if (change.autoDiscardable !== undefined) changes.members.add(id)
       // Remember brief mismatches even if a page returns before the scan.
       // Paths and fragments on the same host do not split a website group.
       if (change.url) {
+        queueCleanup(tab.windowId, id, tab.groupId)
         const site = matchKey(change.url, 'site')
         if (navigations.has(id) && navigations.get(id) !== site) changes.members.add(id)
         navigations.set(id, site)
@@ -291,8 +349,14 @@ export default defineBackground(() => {
   chrome.tabs.onMoved.addListener(() => {
     void enqueue(refreshRecovery)
   })
-  chrome.tabs.onDetached.addListener(membershipChanged)
-  chrome.tabs.onRemoved.addListener(membershipChanged)
+  chrome.tabs.onDetached.addListener((id, info) => {
+    membershipChanged(id)
+    queueCleanup(info.oldWindowId, id)
+  })
+  chrome.tabs.onRemoved.addListener((id, info) => {
+    membershipChanged(id)
+    if (!info.isWindowClosing) queueCleanup(info.windowId, id)
+  })
   chrome.tabs.onReplaced.addListener((_added, removed) => {
     // Even an unapproved sibling is part of the stored group identity.
     // Refresh its ID without resetting the remaining pair's timers.
@@ -339,11 +403,27 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener(
     (
-      message: Request | WarningRequest | RepeatRequest | { action: 'repeatReady' },
+      message:
+        Request | WarningRequest | RepeatRequest | CleanupRequest | { action: 'repeatReady' },
       sender,
       reply: (r: Result | number[] | number | null) => void,
     ) => {
       if (sender.id !== chrome.runtime.id) return false
+      if (message?.action === 'cleanGroups') {
+        if (sender.url !== chrome.runtime.getURL('existing-groups.html')) return false
+        const revision = groupingRevision
+        enqueue(async () => {
+          const settings = await preferences.getValue()
+          if (settings.mode !== message.mode || revision !== groupingRevision) return null
+          const result = await cleanGroups(
+            settings.mode,
+            { target: message.target },
+            () => revision !== groupingRevision,
+          )
+          return result.completed
+        }).then(reply, () => reply(null))
+        return true
+      }
       if (message?.action === 'repeatReady') {
         enqueue(async () => 1).then(reply, () => reply(null))
         return true
@@ -385,6 +465,7 @@ export default defineBackground(() => {
         return false
       const pages = new Set<number>()
       if (message.action === 'sleep') manualRequests.add(pages)
+      const revision = groupingRevision
       enqueue(async () => {
         const settings = await preferences.getValue()
         if (message.action === 'sleep')
@@ -396,6 +477,19 @@ export default defineBackground(() => {
             message.targets,
           )
         const result = await groupTabs(message.windowId, settings.mode)
+        if (revision !== groupingRevision) return result
+        try {
+          const cleanup = await cleanGroups(
+            settings.mode,
+            { windowId: message.windowId },
+            () => revision !== groupingRevision,
+          )
+          result.changed += cleanup.merged
+          result.failed += cleanup.failed
+        } catch {
+          // A failed cleanup must not erase the results of native grouping.
+          result.failed++
+        }
         if (result.changed && settings.groupSleepMinutes) refreshTimers()
         return result
       })

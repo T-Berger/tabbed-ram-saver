@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
+import { RepeatPause } from './RepeatPause'
 import { useGroupWarnings } from './useGroupWarnings'
 import {
   allowOnce,
@@ -72,18 +73,28 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
   const blocked: chrome.tabs.Tab[] = []
   const allowed: number[] = []
   const repeating = new Set<number>()
+  let paused = 0
+  let pausedGroup: number | undefined
   for (const tab of tabs) {
     const { id, groupId } = tab
     const matched =
       id !== undefined && groupId >= 0 && snapshot?.timers.idleGroups?.[id] === groupId
-    const repeat = matched && snapshot?.timers.repeatSleepTabs?.[id]?.group === groupId
-    if (repeat) repeating.add(id)
+    // The worker keeps approval when a group loses its match, but removes
+    // the tab from idleGroups until the pair reforms.
+    const enrolled =
+      id !== undefined && groupId >= 0 && snapshot?.timers.repeatSleepTabs?.[id]?.group === groupId
+    if (matched && enrolled) repeating.add(id)
     let reason: string | undefined = sleepBlocker(
       tab,
       settings.protectedHosts,
-      repeat ? repeating : matched ? snapshot?.allowed : undefined,
+      matched ? (enrolled ? repeating : snapshot?.allowed) : undefined,
     )
-    if (matched && !repeat && active?.groupId === groupId) {
+    if (enrolled && !matched) {
+      paused++
+      pausedGroup = groupId
+      if (!reason || reason === 'Auto-discard disabled') reason = 'Waiting for a matching group'
+    }
+    if (matched && !enrolled && active?.groupId === groupId) {
       if (snapshot?.allowed.has(id)) allowed.push(id)
       else if (reason === 'Auto-discard disabled') blocked.push(tab)
     }
@@ -132,13 +143,12 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
     }
   }
 
-  const summary = !grouped
-    ? 'Active, pinned & audible tabs stay awake.'
-    : running
-      ? running + (running === 1 ? ' grouped timer running' : ' grouped timers running')
-      : reasons.has('Auto-discard disabled')
-        ? 'Auto-discard is off for some tabs'
-        : 'No grouped timers running'
+  let summary = 'No grouped timers running'
+  if (!grouped) summary = 'Active, pinned & audible tabs stay awake.'
+  else if (running)
+    summary = running + (running === 1 ? ' grouped timer running' : ' grouped timers running')
+  else if (paused) summary = 'Repeat sleep paused'
+  else if (reasons.has('Auto-discard disabled')) summary = 'Auto-discard is off for some tabs'
 
   return (
     <footer>
@@ -195,10 +205,16 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
             </div>
           ))}
         </dl>
+        {paused > 0 && (
+          <RepeatPause
+            count={paused}
+            alone={paused === 1 && tabs.filter((tab) => tab.groupId === pausedGroup).length === 1}
+          />
+        )}
         {!warning.count && reasons.has('No matching Tabbed group timer') && (
           <p>
-            Only matching groups created by Tabbed this session qualify. Renamed or shared groups
-            stay awake.
+            In older groups, only tabs approved for repeat sleep get a timer. Adding a tab doesn’t
+            approve it.
           </p>
         )}
         {allowed.length ? (

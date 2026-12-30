@@ -109,6 +109,15 @@ export function groupTitle(host: string) {
   return websiteName(host).title
 }
 
+// Labels are presentation only. Two addresses or exact URLs may have the
+// same short name, and a personal group may already use it.
+export function availableTitle(base: string, names: Iterable<string | undefined>) {
+  const taken = new Set(Array.from(names, (name) => name?.trim().toLowerCase()))
+  let title = base
+  for (let n = 2; taken.has(title.toLowerCase()); n++) title = base + ' ' + n
+  return title
+}
+
 // Never infer a site's identity from a display label. Inspect the members,
 // then offer to replace only a full hostname or the exact old Tabbed label.
 export function labelTarget(group: chrome.tabGroups.TabGroup, members: chrome.tabs.Tab[]) {
@@ -139,12 +148,21 @@ export type LabelTarget = NonNullable<ReturnType<typeof labelTarget>>
 
 export function labelPreview(groups: chrome.tabGroups.TabGroup[], tabs: chrome.tabs.Tab[]) {
   const labels: LabelTarget[] = []
+  const names = new Map(groups.map((group) => [group.id, group.title]))
   for (const group of groups) {
     const target = labelTarget(
       group,
       tabs.filter((tab) => tab.groupId === group.id),
     )
-    if (target) labels.push(target)
+    if (!target) continue
+    target.title = availableTitle(
+      target.title,
+      groups
+        .filter((g) => g.windowId === group.windowId && g.id !== group.id)
+        .map((g) => names.get(g.id)),
+    )
+    names.set(group.id, target.title)
+    labels.push(target)
   }
   return labels
 }

@@ -160,7 +160,7 @@ test('auto-group follows new matches, honors renames and leaves unrelated groups
   expect(await groupOf(popup, fourth)).toBe(-1)
 })
 
-test('a remaining group member navigating to another site cannot attract matches', async ({
+test('a remaining tab that changed sites forms a fresh group only after a new match', async ({
   extension: { popup },
 }) => {
   const first = await openTab(popup, 'https://start.test/a')
@@ -168,6 +168,8 @@ test('a remaining group member navigating to another site cannot attract matches
   const group = popup.getByRole('button', { name: /Group by (site|URL)/ })
   await group.click()
   await expect(popup.getByRole('status')).toHaveText('2 tabs grouped.')
+  const original = await groupOf(popup, second)
+  expect(original).toBeGreaterThanOrEqual(0)
   await popup.evaluate(
     async ({ first, second }) => {
       await chrome.tabs.remove(first)
@@ -178,10 +180,18 @@ test('a remaining group member navigating to another site cannot attract matches
   await expect
     .poll(() => popup.evaluate(async (id) => (await chrome.tabs.get(id)).url, second))
     .toBe('https://moved.test/a')
+  await expect.poll(() => groupOf(popup, second)).toBe(-1)
+  expect(await popup.evaluate(() => chrome.tabGroups.query({}))).toEqual([])
   const other = await openTab(popup, 'https://moved.test/b')
   await group.click()
-  await expect(popup.getByRole('status')).toHaveText('No new matches in this window.')
-  expect(await groupOf(popup, other)).toBe(-1)
+  await expect.poll(() => groupOf(popup, other)).toBeGreaterThanOrEqual(0)
+  const fresh = await groupOf(popup, other)
+  expect(fresh).not.toBe(original)
+  expect(await groupOf(popup, second)).toBe(fresh)
+  expect(await popup.evaluate(() => chrome.tabGroups.query({}))).toMatchObject([
+    { id: fresh, title: 'Moved' },
+  ])
+  await expect(popup.getByRole('status')).toHaveText('2 tabs grouped.')
 })
 
 test('saved automation switches control the alarm, which waits for the full idle delay', async ({
@@ -858,10 +868,7 @@ for (const change of ['rename', 'close sibling'] as const) {
         expect(await popup.evaluate((id) => chrome.tabGroups.get(id), groupId)).toMatchObject({
           title: 'Personal',
         })
-      else
-        expect(
-          await popup.evaluate((groupId) => chrome.tabs.query({ groupId }), groupId),
-        ).toHaveLength(1)
+      else await expect.poll(() => groupOf(popup, target)).toBe(-1)
       expect(await popup.evaluate(() => chrome.tabs.query({ discarded: true }))).toEqual([])
     },
   )

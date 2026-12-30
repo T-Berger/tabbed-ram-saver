@@ -72,17 +72,19 @@ The exception covers only the sleeping tabs you reviewed. It leaves Chrome’s a
 
 Choose **By website** or **By exact URL** below **Auto-group**. The manual button changes to **Group by site** or **Group by URL**. It groups existing matches in the current window even with Auto-group off.
 
-Tabbed automatically gives new groups short, plain text names. For example, `www.youtube.com` becomes **YouTube**, `mail.google.com` becomes **Gmail** and `www.example.de` becomes **Example**. Local addresses and IP addresses stay visible in full. Matching still uses the full host and port even if two labels look alike.
+Tabbed automatically gives new groups short, plain text names. For example, `www.youtube.com` becomes **YouTube**, `mail.google.com` becomes **Gmail** and `www.example.de` becomes **Example**. If the short name is taken in that window, Tabbed uses the next free number, such as **Example 2**. Local addresses and IP addresses stay visible in full. The full host and port still determine which pages belong together.
+
+**Clean up older groups** under **Sleep details → Review open groups across windows → Review group cleanup**. The preview lists groups named for their websites, including older numbered labels. Check the window, tab position and names before choosing **Merge** or **Ungroup**. Merging keeps the first group and removes grouped sleep timers from tabs moved into it. Ungrouping a lone tab leaves the page open. Groups with repeat approvals or active one-time exceptions stay separate.
 
 For existing groups, open **Sleep details → Review open groups across windows → Preview names**. Choose **Shorten group names** to remove full website endings or icons from older Tabbed labels. Each title must match the full hostname or the exact old label for every member’s website. This works even with sleep disabled. It skips mixed sites, shared groups and other custom names, preserves colors and tabs, and keeps any repeat approvals already in place. Manually renaming a group still cancels its approval.
 
 - **By website** matches the host and non-default port, so two pages on `docs.example.com` match each other. Subdomains stay separate.
 - **By exact URL** compares the complete browser URL, including its query and fragment. The short label never includes the path or query.
 - **Auto-group** starts off. Enable it to group matches as pages load. Selecting a grouped sleep delay also enables it. Each window is handled separately.
-- New groups need at least two matching tabs. The extension skips pinned, private, split-view and non-web tabs. It never pulls a tab out of an existing group. It can extend its own matching groups within the same browser session. It leaves groups you created, renamed, recolored or shared alone. After a browser or extension restart, it treats existing groups as yours.
+- New groups need at least two matching tabs. The extension skips pinned, private, split-view and non-web tabs. When one page remains in a group Tabbed manages, it removes the group and keeps the page open. With Auto-group on, pages that navigate away leave their group. Groups you created, renamed, recolored or shared stay untouched by automatic cleanup. After a browser or extension restart, Tabbed treats existing groups as yours.
 - If Chrome creates a group but Tabbed cannot save its details, the group stays in Chrome. The grouped sleep timer skips it. Manual sleep and all-sites sleep still follow their usual rules.
 - For automatic grouping, [**Group details not saved**](docs/group-warning.png) appears in the affected window. Open **Sleep details** for the current number of affected tabs. To retry, ungroup them in Chrome and use **Group by site** or **Group by URL**. **Dismiss warning** hides the message without changing the group. If Tabbed cannot read the warnings, it retries once. Open **Sleep details** and choose **Retry** if the error persists. Manual grouping reports partial success directly in the popup.
-- Changing the matching mode leaves existing groups in place. To regroup them, turn off **Auto-group**, ungroup them in Chrome, then choose a mode and click the matching group button.
+- Auto-group and the manual grouping button combine matching groups Tabbed manages in the same window. For example, switching from exact URLs to websites can combine two groups for the same host. Switching to exact URLs leaves existing website groups intact.
 
 ## Local data and permissions
 
