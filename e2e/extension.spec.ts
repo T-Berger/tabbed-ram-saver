@@ -1,5 +1,30 @@
 import { expect, type Page, type Worker } from '@playwright/test'
-import { test, openTab, groupOf, groupThenSleep, groupedTimers, checkAt } from './fixtures'
+import {
+  test,
+  openTab,
+  openBlankTab,
+  loadTab,
+  groupOf,
+  groupThenSleep,
+  groupedTimers,
+  checkAt,
+} from './fixtures'
+
+// Load both pages through the fixture first. Passing URLs to windows.create can
+// start their requests before Playwright has attached the test routes.
+async function openPairInOtherWindow(popup: Page, url: string) {
+  const first = await openTab(popup, url)
+  const second = await openTab(popup, url)
+  return popup.evaluate(
+    async ({ first, second }) => {
+      const window = await chrome.windows.create({ focused: false, tabId: first })
+      const windowId = window!.id!
+      await chrome.tabs.move(second, { windowId, index: -1 })
+      return windowId
+    },
+    { first, second },
+  )
+}
 
 test('the toolbar popup fits and sleeps only eligible tabs, which reload on activation', async ({
   extension: { popup },
@@ -79,13 +104,7 @@ test('groups by exact URL or website within one window, preserving user groups',
     await chrome.tabGroups.update(groupId, { title: 'Research', color: 'pink' })
     return groupId
   }, user)
-  const secondWindow = await popup.evaluate(
-    async () =>
-      (await chrome.windows.create({
-        focused: false,
-        url: ['https://docs.test/a?x=1', 'https://docs.test/a?x=1'],
-      }))!.id!,
-  )
+  const secondWindow = await openPairInOtherWindow(popup, 'https://docs.test/a?x=1')
   const mode = popup.getByRole('combobox', { name: 'Group tabs by' })
   await mode.selectOption('page')
   await popup.reload()
@@ -141,7 +160,7 @@ test('auto-group follows new matches, honors renames and leaves unrelated groups
   expect(await groupOf(popup, fourth)).toBe(-1)
 })
 
-test('a remaining group member navigating to another site cannot attract matches', async ({
+test('a remaining tab that changed sites forms a fresh group only after a new match', async ({
   extension: { popup },
 }) => {
   const first = await openTab(popup, 'https://start.test/a')
@@ -149,6 +168,8 @@ test('a remaining group member navigating to another site cannot attract matches
   const group = popup.getByRole('button', { name: /Group by (site|URL)/ })
   await group.click()
   await expect(popup.getByRole('status')).toHaveText('2 tabs grouped.')
+  const original = await groupOf(popup, second)
+  expect(original).toBeGreaterThanOrEqual(0)
   await popup.evaluate(
     async ({ first, second }) => {
       await chrome.tabs.remove(first)
@@ -159,10 +180,18 @@ test('a remaining group member navigating to another site cannot attract matches
   await expect
     .poll(() => popup.evaluate(async (id) => (await chrome.tabs.get(id)).url, second))
     .toBe('https://moved.test/a')
+  await expect.poll(() => groupOf(popup, second)).toBe(-1)
+  expect(await popup.evaluate(() => chrome.tabGroups.query({}))).toEqual([])
   const other = await openTab(popup, 'https://moved.test/b')
   await group.click()
-  await expect(popup.getByRole('status')).toHaveText('No new matches in this window.')
-  expect(await groupOf(popup, other)).toBe(-1)
+  await expect.poll(() => groupOf(popup, other)).toBeGreaterThanOrEqual(0)
+  const fresh = await groupOf(popup, other)
+  expect(fresh).not.toBe(original)
+  expect(await groupOf(popup, second)).toBe(fresh)
+  expect(await popup.evaluate(() => chrome.tabGroups.query({}))).toMatchObject([
+    { id: fresh, title: 'Moved' },
+  ])
+  await expect(popup.getByRole('status')).toHaveText('2 tabs grouped.')
 })
 
 test('saved automation switches control the alarm, which waits for the full idle delay', async ({
@@ -227,13 +256,7 @@ test('sleeping tabs group without reloading and other windows are untouched', as
   await openTab(popup, 'https://library.test/book')
   await openTab(popup, 'https://library.test/book')
   await openTab(popup, 'https://library.test/list')
-  const elsewhere = await popup.evaluate(async () => {
-    const window = await chrome.windows.create({
-      focused: false,
-      url: ['https://library.test/book', 'https://library.test/book'],
-    })
-    return window!.id!
-  })
+  const elsewhere = await openPairInOtherWindow(popup, 'https://library.test/book')
   await expect
     .poll(() =>
       popup.evaluate(
@@ -272,9 +295,11 @@ test('several pages loading together form just one group for each site', async (
 }) => {
   await popup.getByRole('switch', { name: 'Auto-group' }).click()
   await expect(popup.getByRole('status')).toHaveText('New matches will group as pages load.')
-  const ids = await Promise.all(
-    Array.from({ length: 10 }, (_, i) => openTab(popup, 'https://site' + (i % 2) + '.test/' + i)),
-  )
+  // Give each target its own Playwright page event. Only the navigations
+  // should race, so all ten pages have their routes before any start loading.
+  const ids: number[] = []
+  for (let i = 0; i < 10; i++) ids.push(await openBlankTab(popup))
+  await Promise.all(ids.map((id, i) => loadTab(popup, id, 'https://site' + (i % 2) + '.test/' + i)))
   await expect
     .poll(async () => {
       const groups = await Promise.all(ids.map((id) => groupOf(popup, id)))
@@ -461,9 +486,10 @@ for (const change of ['disable', 'restart', 'protect', 'manual protection'] as c
     'a change during sleep takes effect before the next request — ' + change,
     async ({ extension: { popup, worker } }) => {
       const manual = change === 'manual protection'
-      const ids = await Promise.all(
-        Array.from({ length: 10 }, (_, i) => openTab(popup, 'https://item.test/' + i)),
-      )
+      // These must all be loaded before the sleep operation starts. A burst
+      // of inactive windows can leave tabs unloaded under memory pressure.
+      const ids: number[] = []
+      for (let i = 0; i < 10; i++) ids.push(await openTab(popup, 'https://item.test/' + i))
       if (!manual) {
         await popup.getByRole('switch', { name: 'Auto-sleep' }).click()
         await popup.getByRole('button', { name: 'Turn on Auto-sleep', exact: true }).click()
@@ -842,10 +868,7 @@ for (const change of ['rename', 'close sibling'] as const) {
         expect(await popup.evaluate((id) => chrome.tabGroups.get(id), groupId)).toMatchObject({
           title: 'Personal',
         })
-      else
-        expect(
-          await popup.evaluate((groupId) => chrome.tabs.query({ groupId }), groupId),
-        ).toHaveLength(1)
+      else await expect.poll(() => groupOf(popup, target)).toBe(-1)
       expect(await popup.evaluate(() => chrome.tabs.query({ discarded: true }))).toEqual([])
     },
   )
@@ -1095,6 +1118,19 @@ test('the real one-minute alarm sleeps a newly grouped pair and leaves an unrela
     ['https://clock.test/two', groupId],
   ])
   expect(Date.now() - start).toBeGreaterThanOrEqual(60_000)
+  await expect
+    .poll(() =>
+      popup.evaluate(async () => {
+        const [active] = await chrome.tabs.query({ currentWindow: true, active: true })
+        return chrome.action.getBadgeText({ tabId: active!.id })
+      }),
+    )
+    .toBe('2')
+  await popup.getByRole('button', { name: /View sleeping tabs/ }).click()
+  const list = popup.getByRole('dialog', { name: 'Sleeping tabs' })
+  await expect(list.getByRole('listitem')).toHaveCount(2)
+  await expect(list.getByRole('listitem').filter({ hasText: 'clock.test' })).toHaveCount(2)
+  await expect(list).not.toContainText('other.test')
 })
 
 test('a tab moved into a personal group during the destination lookup stays there', async ({

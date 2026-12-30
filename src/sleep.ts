@@ -1,5 +1,8 @@
 import { managedMatches, stillMatches } from './groups'
+import type { Request } from './platform/actions'
+import { recoveryKey } from './platform/repeatRecovery'
 import { preferences, type Settings } from './platform/storage'
+import { repeatKey, repeatMatches, stillRepeats, followDiscard } from './platform/repeatSleep'
 import {
   clearExceptions,
   exceptionKey,
@@ -14,7 +17,8 @@ import { canSleep, matchKey, observeIdle, resetInterruptedTimers, type IdleTimes
 export const sleepAlarm = 'check-idle-tabs'
 
 async function clearSleepSession() {
-  await chrome.storage.session.remove(['idleSince', 'idleGroups'])
+  await chrome.storage.local.remove(recoveryKey)
+  await chrome.storage.session.remove(['idleSince', 'idleGroups', repeatKey, 'repeatPeers'])
   await clearExceptions()
   await chrome.storage.local.remove(resetKey)
 }
@@ -74,14 +78,16 @@ export async function trackIdle(
     moved: Set<number>
     pages: Set<number>
     navigated: ReadonlyMap<number, string | undefined>
+    replaced?: boolean
   },
 ) {
   const grouped = settings.groupSleepMinutes > 0
   const matches = grouped ? await managedMatches(tabs, settings.mode) : undefined
-  const { idleSince, idleGroups } = await chrome.storage.session.get<{
+  const { idleSince, idleGroups, repeatPeers } = await chrome.storage.session.get<{
     idleSince: IdleTimes
     idleGroups: Record<number, number>
-  }>({ idleSince: {}, idleGroups: {} })
+    repeatPeers: Record<number, number>
+  }>({ idleSince: {}, idleGroups: {}, repeatPeers: {} })
   if (grouped && interruptions) {
     const { moved, pages, navigated } = interruptions
     for (const id of pages) delete idleSince[id]
@@ -92,20 +98,33 @@ export async function trackIdle(
       if (settings.mode === 'page' || navigated.get(tab.id) !== matchKey(tab.url, 'site'))
         moved.add(tab.id)
     }
-    resetInterruptedTimers(idleSince, idleGroups, moved)
+    resetInterruptedTimers(idleSince, { ...repeatPeers, ...idleGroups }, moved)
   }
+  const repeating = grouped ? await repeatMatches(tabs, settings, interruptions) : undefined
+  const peers: Record<number, number> = {}
   const currentGroups: Record<number, number> = {}
   const candidates = matches
     ? tabs.filter((tab) => {
-        if (tab.id === undefined || !matches.has(tab.groupId)) return false
+        if (tab.id === undefined) return false
+        // A non-enrolled sibling can complete a pair but cannot inherit its timer.
+        if (!matches.has(tab.groupId) && !repeating?.ids.has(tab.id)) {
+          if (repeating?.groups.has(tab.groupId)) peers[tab.id] = tab.groupId
+          return false
+        }
         if (idleGroups[tab.id] !== tab.groupId) delete idleSince[tab.id]
         currentGroups[tab.id] = tab.groupId
         return true
       })
     : tabs
   const exceptions = grouped ? await readExceptions(candidates) : undefined
+  repeating?.ids.forEach((id) => exceptions?.add(id))
   const idle = observeIdle(candidates, settings.protectedHosts, idleSince, now, exceptions)
-  await chrome.storage.session.set({ idleSince: idle, idleGroups: currentGroups })
+  await chrome.storage.session.set({
+    idleSince: idle,
+    idleGroups: currentGroups,
+    repeatPeers: peers,
+  })
+  let nextCheckAt: number | undefined
   if (grouped) {
     // Align the shared check with the earliest grouped deadline. Otherwise
     // a check just before the first minute could mean nearly two minutes.
@@ -115,6 +134,7 @@ export async function trackIdle(
       if (since + delay > now) next = Math.min(next, since + delay)
     }
     if (next <= now + 60_000) {
+      if (next < now + 30_000) nextCheckAt = next
       const current = await chrome.alarms.get(sleepAlarm)
       // Never postpone an imminent alarm during a burst of page loads.
       if (!current || current.scheduledTime > now + 30_000) {
@@ -125,20 +145,28 @@ export async function trackIdle(
       }
     }
   }
-  return { idle, exceptions }
+  return { idle, exceptions, repeating: repeating?.ids, nextCheckAt }
 }
 
 export async function sleepTabs(
   settings: Settings,
   currentProtections: () => readonly string[] | null,
   windowId?: number,
-  changes?: { groups: Set<number>; members: Set<number>; revoked: Set<number>; pages: Set<number> },
+  changes?: {
+    groups: Set<number>
+    pendingEdits: Map<number, number>
+    members: Set<number>
+    revoked: Set<number>
+    pages: Set<number>
+  },
+  targets?: Request['targets'],
 ) {
   const tabs = await chrome.tabs.query({
     windowType: 'normal',
     ...(windowId === undefined ? {} : { windowId }),
   })
   const automatic = windowId === undefined
+  const manual = new Map(targets?.map((t) => [t.id, t]))
   const grouped = automatic && settings.groupSleepMinutes > 0
   const now = Date.now()
   const cutoff = now - (grouped ? settings.groupSleepMinutes : settings.minutes) * 60_000
@@ -154,7 +182,7 @@ export async function sleepTabs(
   }
   function groupChanged(groupId: number) {
     if (!changes) return false
-    if (changes.groups.has(groupId)) return true
+    if (changes.groups.has(groupId) || changes.pendingEdits.has(groupId)) return true
     for (const id of changes.members) {
       if (membership.get(id) === groupId) return true
     }
@@ -165,12 +193,18 @@ export async function sleepTabs(
   let failed = 0
   for (const tab of tabs) {
     if (tab.id === undefined || !canSleep(tab, settings.protectedHosts, exceptions)) continue
+    if (!automatic) {
+      const target = manual.get(tab.id)
+      if (!target || target.url !== tab.url || target.lastAccessed !== tab.lastAccessed) continue
+    }
     const since = tracked?.idle[tab.id]
     if (tracked && (since === undefined || since > cutoff)) continue
     try {
+      const repeat = tracked?.repeating?.has(tab.id)
       if (
         grouped &&
-        (groupChanged(tab.groupId) || !(await stillMatches(tab.groupId, settings.mode)))
+        (groupChanged(tab.groupId) ||
+          !(repeat ? await stillRepeats(tab) : await stillMatches(tab.groupId, settings.mode)))
       )
         continue
       const latest = await preferences.getValue()
@@ -183,9 +217,14 @@ export async function sleepTabs(
       if (
         current.windowId !== tab.windowId ||
         current.url !== tab.url ||
+        (!automatic &&
+          (current.lastAccessed !== tab.lastAccessed ||
+            current.groupId !== tab.groupId ||
+            changes?.members.has(tab.id))) ||
         changes?.pages.has(tab.id) ||
         (grouped && (current.groupId !== tab.groupId || groupChanged(tab.groupId))) ||
         (grouped && changes?.revoked.has(tab.id)) ||
+        (repeat && current.autoDiscardable !== tab.autoDiscardable) ||
         (since !== undefined && current.lastAccessed > since) ||
         !canSleep(current, [...latest.protectedHosts, ...protectedHosts], exceptions)
       )
@@ -194,11 +233,12 @@ export async function sleepTabs(
       if (result?.discarded) {
         changed++
         if (grouped && result.id !== undefined) membership.set(result.id, tab.groupId)
-        if (exceptions?.has(tab.id)) await revokeExceptions([exceptionKey(tab.id)])
+        if (repeat || !automatic) await followDiscard(tab.id, result, changes?.members)
+        else if (exceptions?.has(tab.id)) await revokeExceptions([exceptionKey(tab.id)])
       } else failed++
     } catch {
       failed++
     }
   }
-  return { changed, failed }
+  return { changed, failed, nextCheckAt: tracked?.nextCheckAt }
 }

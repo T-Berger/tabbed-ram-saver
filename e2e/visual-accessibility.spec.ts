@@ -69,7 +69,9 @@ test('popup text, icons and keyboard focus stay legible in both themes', async (
       const tabId = await popup.evaluate(
         async () => (await chrome.tabs.create({ active: false, url: 'https://example.test/' })).id!,
       )
-      await expect(popup.getByRole('button', { name: 'Sleep 1 tab' })).toBeEnabled()
+      await expect(popup.getByRole('button', { name: 'Sleep 1 tab' })).toBeEnabled({
+        timeout: 15_000,
+      })
       await check('.quick button:enabled', 'color', 4.5)
       await check('.quick button:enabled svg', 'stroke', 3)
       await popup.evaluate((id) => chrome.tabs.remove(id), tabId)

@@ -1,4 +1,5 @@
 import { flagGroup } from './platform/groupWarnings'
+import { availableTitle, groupTitle } from './groupTitle'
 import { isWebTab, matchKey, type MatchMode } from './policy'
 
 export interface Batch {
@@ -7,7 +8,7 @@ export interface Batch {
   groupId?: number
 }
 
-// Called with one normal window at a time. Never move a tab out of any group.
+// Called with one normal window at a time. Never move a tab out of a personal group.
 // Only extend our own groups while *all* the members still match.
 export function planGroups(
   tabs: chrome.tabs.Tab[],
@@ -40,12 +41,22 @@ export function planGroups(
 
 const colors = ['purple', 'blue', 'green', 'orange', 'pink', 'cyan', 'yellow', 'red'] as const
 const ownerKey = (id: number) => 'tabbed-ram-saver-group-' + id
+export const reviewLabelKey = (id: number) => 'review-label-' + id
 
 export async function forgetGroup(id: number) {
-  await chrome.storage.session.remove(ownerKey(id))
+  await chrome.storage.session.remove([ownerKey(id), reviewLabelKey(id)])
 }
 
-type GroupRecord = { title: string; color: chrome.tabGroups.TabGroup['color'] }
+type GroupRecord = { title: string; color: chrome.tabGroups.TabGroup['color']; host?: string }
+
+// Chrome reports membership changes separately from later navigations. Use the
+// site at the time of the join to respect a deliberately mixed group.
+export async function checkJoinedSite(groupId: number, host: string) {
+  const key = ownerKey(groupId)
+  const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(key)
+  const record = saved[key]
+  if (record && (record.host ?? record.title) !== host) await forgetGroup(groupId)
+}
 
 function groupEdited(group: chrome.tabGroups.TabGroup, record: GroupRecord) {
   return group.shared || record.title !== (group.title ?? '') || record.color !== group.color
@@ -54,24 +65,43 @@ function groupEdited(group: chrome.tabGroups.TabGroup, record: GroupRecord) {
 export async function checkGroupUpdate(group: chrome.tabGroups.TabGroup) {
   const key = ownerKey(group.id)
   const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(key)
+  const labelKey = reviewLabelKey(group.id)
+  const labels = await chrome.storage.session.get<Record<string, GroupRecord>>(labelKey)
+  if (labels[labelKey] && groupEdited(group, labels[labelKey]))
+    await chrome.storage.session.remove(labelKey)
   return saved[key] && groupEdited(group, saved[key])
 }
 
-async function ownedGroups(groups: chrome.tabGroups.TabGroup[]) {
+export async function ownedGroups(groups: chrome.tabGroups.TabGroup[], readOnly = false) {
   const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(
     groups.map((g) => ownerKey(g.id)),
   )
-  const managed = new Set<number>()
+  const managed = new Map<number, string>()
   for (const group of groups) {
     const record = saved[ownerKey(group.id)]
     if (!record) continue
     if (!groupEdited(group, record)) {
-      managed.add(group.id)
-    } else {
+      managed.set(group.id, record.host ?? record.title)
+    } else if (!readOnly) {
       await forgetGroup(group.id)
     }
   }
   return managed
+}
+
+// Only an unchanged label set by Tabbed can substitute a short name for
+// a host in a new consent prompt. This never grants group ownership.
+export async function reviewHosts(groups: chrome.tabGroups.TabGroup[]) {
+  const saved = await chrome.storage.session.get<Record<string, GroupRecord>>(
+    groups.flatMap((g) => [ownerKey(g.id), reviewLabelKey(g.id)]),
+  )
+  const hosts = new Map<number, string>()
+  for (const group of groups) {
+    const record = saved[ownerKey(group.id)] ?? saved[reviewLabelKey(group.id)]
+    if (record?.host && !groupEdited(group, record)) hosts.set(group.id, record.host)
+    else if (group.title) hosts.set(group.id, group.title)
+  }
+  return hosts
 }
 
 // Only intact, matching groups may participate in automatic grouped sleep.
@@ -79,7 +109,7 @@ async function ownedGroups(groups: chrome.tabGroups.TabGroup[]) {
 export function matchingGroupIds(
   tabs: chrome.tabs.Tab[],
   groups: chrome.tabGroups.TabGroup[],
-  managed: Set<number>,
+  managed: Set<number> | Map<number, string>,
   mode: MatchMode,
 ): Set<number> {
   const members = new Map<number, chrome.tabs.Tab[]>()
@@ -94,13 +124,16 @@ export function matchingGroupIds(
     const list = members.get(group.id)
     if (group.shared || !list || list.length < 2) continue
     const key = matchKey(list[0]?.url, mode)
+    // Display labels are deliberately lossy. Only verified metadata may
+    // substitute a full hostname for the literal title of a personal group.
+    const host = managed instanceof Map ? managed.get(group.id) : group.title
     if (
       key &&
       list.every(
         (tab) =>
           tab.windowId === group.windowId &&
           isWebTab(tab) &&
-          matchKey(tab.url, 'site') === group.title &&
+          matchKey(tab.url, 'site') === host &&
           matchKey(tab.url, mode) === key,
       )
     )
@@ -129,7 +162,7 @@ interface AutomaticGrouping {
 
 // The worker queue serializes Tabbed commands, but Chrome can still deliver
 // user edits during a lookup. Watch only for the lifetime of this scan.
-function watchGrouping() {
+export function watchGrouping() {
   const tabs = new Set<number>()
   const groups = new Set<number>()
   const expected = new Map<number, GroupRecord>()
@@ -197,16 +230,18 @@ async function claimGroup(
   // Joining the new group generated one membership event per tab. Take
   // a fresh snapshot and guard against any further changes during it.
   for (const member of batch.ids) edits.tabs.delete(member)
-  const [group, members] = await Promise.all([
+  edits.joinedGroups.delete(id)
+  const [group, members, windowGroups] = await Promise.all([
     chrome.tabGroups.get(id),
     chrome.tabs.query({ groupId: id }),
+    chrome.tabGroups.query({ windowId }),
   ])
   const intended = new Set(batch.ids)
   if (
     groupEdited(group, original) ||
     edits.groups.has(id) ||
+    edits.joinedGroups.has(id) ||
     group.windowId !== windowId ||
-    members.length !== intended.size ||
     members.some(
       (tab) =>
         !isWebTab(tab) ||
@@ -216,12 +251,26 @@ async function claimGroup(
     )
   )
     return
+  // A tab may have closed while Chrome was creating the group. Don't
+  // leave the other page in an unmanaged, untitled singleton.
+  if (members.length === 1) {
+    await chrome.tabs.ungroup(members[0]!.id!)
+    return 'released'
+  }
+  if (members.length !== intended.size) return
+  record.title = availableTitle(
+    record.title,
+    windowGroups.map((g) => g.title),
+  )
   edits.expected.set(id, record)
   const named = await chrome.tabGroups.update(id, record)
   if (!named) throw new Error('Group update failed')
   if (groupEdited(named, record) || edits.groups.has(id)) return
-  await chrome.storage.session.set({ [ownerKey(id)]: record })
+  await chrome.storage.session.set({
+    [ownerKey(id)]: { ...record, host: matchKey(members[0]?.url, 'site') },
+  })
   if (edits.groups.has(id)) await forgetGroup(id)
+  return 'grouped'
 }
 
 export async function groupTabs(windowId: number, mode: MatchMode, automatic?: AutomaticGrouping) {
@@ -251,11 +300,11 @@ async function applyGroups(
   const byId = new Map(groups.map((group) => [group.id, group]))
   for (const tab of tabs) {
     // A group can be down to one tab that has since navigated elsewhere.
-    if (managed.has(tab.groupId) && byId.get(tab.groupId)?.title !== matchKey(tab.url, 'site')) {
+    if (managed.has(tab.groupId) && managed.get(tab.groupId) !== matchKey(tab.url, 'site')) {
       managed.delete(tab.groupId)
     }
   }
-  const batches = planGroups(tabs, mode, managed)
+  const batches = planGroups(tabs, mode, new Set(managed.keys()))
   let changed = 0
   let failed = 0
   let detailsFailed = 0
@@ -284,13 +333,14 @@ async function applyGroups(
       if (automatic?.cancelled()) break
       if (tabIds.some((id) => edits.tabs.has(id))) continue
       if (batch.groupId === undefined) {
-        const title = matchKey(current[0]?.url, 'site')!
+        const title = groupTitle(matchKey(current[0]?.url, 'site')!)
         const color = colors[nextColor++ % colors.length]!
         const id = await chrome.tabs.group({ createProperties: { windowId }, tabIds })
         // Chrome already grouped these tabs. A naming or ownership write
         // failure must not count them as skipped or undo the native group.
         try {
-          await claimGroup(id, windowId, batch, mode, { title, color }, edits)
+          const outcome = await claimGroup(id, windowId, batch, mode, { title, color }, edits)
+          if (outcome === 'released') continue
         } catch {
           detailsFailed += tabIds.length
           if (automatic) await flagGroup(id)
@@ -306,7 +356,8 @@ async function applyGroups(
           tabIds.some((id) => edits.tabs.has(id)) ||
           group.shared ||
           group.windowId !== windowId ||
-          group.title !== matchKey(current[0]?.url, 'site') ||
+          group.title !== byId.get(group.id)?.title ||
+          managed.get(group.id) !== matchKey(current[0]?.url, 'site') ||
           group.color !== byId.get(group.id)?.color ||
           members.length === 0 ||
           members.some(

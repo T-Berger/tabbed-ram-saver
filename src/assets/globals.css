@@ -94,7 +94,6 @@ h1 span {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-top: 11px;
   font-size: 20px;
   letter-spacing: -0.45px;
   font-weight: 550;
@@ -506,4 +505,130 @@ footer dd {
 }
 .group-warning .details {
   min-height: 28px;
+}
+
+.sleep-summary {
+  display: block;
+  text-align: left;
+  cursor: pointer;
+  margin-top: 11px;
+  border-radius: 6px;
+}
+.sleep-summary:focus-visible {
+  outline-color: white;
+}
+.sleep-summary .total,
+.view-list,
+.sleep-heading,
+.sleep-search,
+.sleep-list li button,
+.sleep-site,
+.wake {
+  display: flex;
+  align-items: center;
+}
+.view-list {
+  color: #fff;
+  font-weight: 600;
+  margin-left: 10px;
+  gap: 1px;
+}
+.sleep-summary:hover .view-list {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.sleep-list[open] {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  max-height: min(490px, 100vh - 32px);
+  padding: 16px;
+  overflow: hidden;
+}
+.sleep-heading {
+  gap: 8px;
+}
+.sleep-heading button {
+  margin-left: auto;
+}
+.sleep-count {
+  min-width: 24px;
+  padding: 2px 7px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--secondary-foreground);
+  background: var(--secondary);
+  border-radius: 14px;
+}
+.sleep-search {
+  position: relative;
+  margin: 14px 0 10px;
+  color: var(--muted-foreground);
+}
+.sleep-search svg {
+  position: absolute;
+  left: 12px;
+}
+.sleep-search input {
+  padding-left: 36px;
+  height: 38px;
+  border-radius: 9px;
+  color: var(--foreground);
+}
+.sleep-search input::placeholder {
+  color: var(--muted-foreground);
+}
+.sleep-list ul {
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-inline: -6px;
+}
+.sleep-list li + li {
+  border-top: 1px solid var(--border);
+}
+.sleep-list li button {
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  border-radius: 8px;
+  padding: 10px 6px;
+  gap: 12px;
+  outline-offset: -2px;
+}
+.sleep-list li button:hover {
+  background: var(--muted);
+}
+.sleep-page {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.sleep-page bdi {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sleep-site {
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+.sleep-site span {
+  flex-shrink: 0;
+}
+.sleep-site bdi + span::before {
+  content: '·';
+  margin: 0 6px;
+}
+.wake {
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+}
+.sleep-list .no-sleepers {
+  margin: 12px 0 6px;
 }

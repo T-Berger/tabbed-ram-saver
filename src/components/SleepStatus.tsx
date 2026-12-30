@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
+import { RepeatPause } from './RepeatPause'
 import { useGroupWarnings } from './useGroupWarnings'
 import {
   allowOnce,
@@ -9,12 +10,14 @@ import {
   revokeExceptions,
 } from '@/platform/sleepExceptions'
 import type { Settings } from '@/platform/storage'
+import { repeatKey } from '@/platform/repeatSleep'
 import { sleepBlocker, type IdleTimes } from '@/policy'
 import { Button } from './ui/button'
 
 interface Timers {
   idleSince?: IdleTimes
   idleGroups?: Record<number, number>
+  repeatSleepTabs?: Record<number, { group: number }>
 }
 
 function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
@@ -29,7 +32,7 @@ function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
       const current = ++revision
       try {
         const [timers, allowed] = await Promise.all([
-          chrome.storage.session.get<Timers>(['idleSince', 'idleGroups']),
+          chrome.storage.session.get<Timers>(['idleSince', 'idleGroups', repeatKey]),
           readExceptions(tabs),
         ])
         if (revision === current) setSnapshot({ timers, allowed })
@@ -41,6 +44,7 @@ function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
       if (
         changes.idleSince ||
         changes.idleGroups ||
+        changes[repeatKey] ||
         Object.keys(changes).some((key) => key.startsWith(exceptionPrefix))
       )
         void refresh()
@@ -57,6 +61,7 @@ function useGroupTimers(tabs: chrome.tabs.Tab[], grouped: boolean) {
 
 export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; settings: Settings }) {
   const [error, setError] = useState(false)
+  const [reviewError, setReviewError] = useState(false)
   const [saving, setSaving] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const warning = useGroupWarnings(tabs)
@@ -67,16 +72,29 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
   let running = 0
   const blocked: chrome.tabs.Tab[] = []
   const allowed: number[] = []
+  const repeating = new Set<number>()
+  let paused = 0
+  let pausedGroup: number | undefined
   for (const tab of tabs) {
     const { id, groupId } = tab
     const matched =
       id !== undefined && groupId >= 0 && snapshot?.timers.idleGroups?.[id] === groupId
+    // The worker keeps approval when a group loses its match, but removes
+    // the tab from idleGroups until the pair reforms.
+    const enrolled =
+      id !== undefined && groupId >= 0 && snapshot?.timers.repeatSleepTabs?.[id]?.group === groupId
+    if (matched && enrolled) repeating.add(id)
     let reason: string | undefined = sleepBlocker(
       tab,
       settings.protectedHosts,
-      matched ? snapshot?.allowed : undefined,
+      matched ? (enrolled ? repeating : snapshot?.allowed) : undefined,
     )
-    if (matched && active?.groupId === groupId) {
+    if (enrolled && !matched) {
+      paused++
+      pausedGroup = groupId
+      if (!reason || reason === 'Auto-discard disabled') reason = 'Waiting for a matching group'
+    }
+    if (matched && !enrolled && active?.groupId === groupId) {
       if (snapshot?.allowed.has(id)) allowed.push(id)
       else if (reason === 'Auto-discard disabled') blocked.push(tab)
     }
@@ -109,13 +127,28 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
     }
   }
 
-  const summary = !grouped
-    ? 'Active, pinned & audible tabs stay awake.'
-    : running
-      ? running + (running === 1 ? ' grouped timer running' : ' grouped timers running')
-      : reasons.has('Auto-discard disabled')
-        ? 'Auto-discard is off for some tabs'
-        : 'No grouped timers running'
+  async function reviewOpenGroups() {
+    setReviewError(false)
+    try {
+      // A separate window keeps the current tab active in each existing window.
+      await chrome.windows.create({
+        url: chrome.runtime.getURL('existing-groups.html'),
+        type: 'popup',
+        width: 470,
+        height: 760,
+      })
+      dialog.current?.close()
+    } catch {
+      setReviewError(true)
+    }
+  }
+
+  let summary = 'No grouped timers running'
+  if (!grouped) summary = 'Active, pinned & audible tabs stay awake.'
+  else if (running)
+    summary = running + (running === 1 ? ' grouped timer running' : ' grouped timers running')
+  else if (paused) summary = 'Repeat sleep paused'
+  else if (reasons.has('Auto-discard disabled')) summary = 'Auto-discard is off for some tabs'
 
   return (
     <footer>
@@ -172,10 +205,16 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
             </div>
           ))}
         </dl>
+        {paused > 0 && (
+          <RepeatPause
+            count={paused}
+            alone={paused === 1 && tabs.filter((tab) => tab.groupId === pausedGroup).length === 1}
+          />
+        )}
         {!warning.count && reasons.has('No matching Tabbed group timer') && (
           <p>
-            Only matching groups created by Tabbed this session qualify. Renamed or shared groups
-            stay awake.
+            In older groups, only tabs approved for repeat sleep get a timer. Adding a tab doesn’t
+            approve it.
           </p>
         )}
         {allowed.length ? (
@@ -200,6 +239,16 @@ export function SleepStatus({ tabs, settings }: { tabs: chrome.tabs.Tab[]; setti
           )
         )}
         {error && <p role="alert">Could not update this group. Reopen Tabbed and try again.</p>}
+        {repeating.size > 0 && (
+          <p>
+            Repeat sleep is on for {repeating.size} {repeating.size === 1 ? 'tab' : 'tabs'} in this
+            window.
+          </p>
+        )}
+        <button type="button" className="protect" onClick={reviewOpenGroups}>
+          Review open groups across windows
+        </button>
+        {reviewError && <p role="alert">Could not open the review window. Try again.</p>}
         <div className="actions">
           <Button variant="secondary" onClick={() => dialog.current?.close()}>
             Done

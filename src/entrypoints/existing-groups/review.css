@@ -1,0 +1,80 @@
+body {
+  background: var(--muted);
+}
+.review {
+  width: min(440px, 100%);
+  border-radius: 18px;
+  overflow: hidden;
+  margin: clamp(0px, (100vw - 460px) / 2, 50px) auto;
+  box-shadow: 0 8px 36px #1617330e;
+}
+.review section {
+  padding: 22px 24px;
+}
+.review-title,
+.review h2,
+.review label,
+.review-protection {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.review-title {
+  margin-top: 12px;
+  font-size: 23px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+}
+.review h2 {
+  font-size: 18px;
+  font-weight: 660;
+  margin-bottom: 6px;
+}
+.review label {
+  margin: 18px 0 5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.review input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+}
+.review dl {
+  margin: 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+.review dl div {
+  padding: 7px 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+}
+.review dd {
+  font-weight: 650;
+  color: var(--primary);
+}
+.review .actions {
+  margin-top: 18px;
+}
+.review .actions button:last-child {
+  flex: 1;
+}
+.review-protection svg {
+  color: var(--primary);
+}
+.review-warning {
+  padding: 12px;
+  background: var(--secondary);
+  border-radius: 10px;
+  color: var(--secondary-foreground);
+  margin-top: 14px;
+}
+.countdown {
+  display: block;
+  font-size: 42px;
+  letter-spacing: -1px;
+  color: var(--primary);
+  margin-bottom: 10px;
+}
